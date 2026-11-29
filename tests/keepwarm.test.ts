@@ -42,8 +42,8 @@ function world(on: On, replies: Reply[] = []) {
   })
   const allWarm = () => Object.keys(written).filter(p => p.endsWith('.jsonl')).flatMap(p => fromJsonl(written[p] ?? '')).filter(l => l.t === 'warm')
   // ping and skip lines (no `event` field), and the window events (armed, closed, ping-failed, skipped, heartbeat)
-  const warmLines = () => allWarm().filter(l => l.event === undefined)
-  const events = (name?: string) => allWarm().filter(l => l.event !== undefined && (name === undefined || l.event === name))
+  const warmLines = () => allWarm().filter(l => l.event === undefined || l.event === 'ping')
+  const events = (name?: string) => allWarm().filter(l => l.event !== undefined && (name === undefined ? l.event !== 'ping' : l.event === name))
   return { written, clock, forks: () => forks, warmLines, events }
 }
 
@@ -121,17 +121,17 @@ test('skip no-request: a window open with no main request logs once per idle per
 
 test('skip window-closed: a due ping after the window ended logs once, again only after a new request', { timeoutMs: 120_000 }, async ($, on) => {
   const { clock, forks, warmLines } = world(on)
-  await start($, '1h')
+  await start($, '2h')
   await $.turn.start({ turnId: 't1', text: 'list the files' })
   await step($, 't1')
   await done($, 't1')
   await idle(clock, EVERY + 1)
   expect(forks()).toBe(1)
-  // pings go on every EVERY minutes until the 1h window ends, then no more
+  // a ping goes out every EVERY (55) idle minutes: two fit in the 2h window (about 55 and 110), then no more once it ends
   await idle(clock, 70)
   const sent = forks()
   expect(sent).toBeGreaterThan(1)
-  await idle(clock, 30)
+  await idle(clock, 60)
   expect(forks()).toBe(sent)
   expect(warmLines().filter(l => l.skip).map(l => l.skip)).toEqual(['window-closed'])
   // a new main request starts a new idle period; /cr-warm off first, or the request would arm a window of its own
@@ -157,7 +157,7 @@ test('a ping logs the cache numbers and the main thread model, never its text', 
   await idle(clock, EVERY + 1)
   const [line] = warmLines()
   // the router sends this prompt on Haiku: the line names the model the main thread last sent, not the one the step asked for
-  expect(line).toMatchObject({ ok: true, cached: 123_456, written: 789, in: 3, out: 2, model: 'claude-haiku-5-5' })
+  expect(line).toMatchObject({ event: 'ping', ok: true, cached: 123_456, written: 789, in: 3, out: 2, model: 'claude-haiku-5-5' })
   expect(line).not.toHaveProperty('skip')
   expect(line).not.toHaveProperty('usage')
   expect(JSON.stringify(written).includes('WARMTEXT')).toBe(false)
@@ -180,18 +180,18 @@ test('warmLine: skip and usage fields', () => {
   expect(warmLine(1, 2, { minutesLeft: 10, ok: true, usage: 'none', model: 'm' })).toEqual({ t: 'warm', at: 1, n: 2, minutesLeft: 10, ok: true, usage: 'none', model: 'm' })
 })
 
-test('CR_WARM_EVERY_MIN: default 4, valid value used, invalid or under 1 ignored, capped at 55', () => {
-  expect(warmEveryMin(undefined)).toBe(4)
-  expect(warmEveryMin('')).toBe(4)
+test('CR_WARM_EVERY_MIN: default 55, valid value used, invalid or under 1 ignored, capped at 55', () => {
+  expect(warmEveryMin(undefined)).toBe(55)
+  expect(warmEveryMin('')).toBe(55)
   expect(warmEveryMin('50')).toBe(50)
   expect(warmEveryMin('2.5')).toBe(2.5)
-  expect(warmEveryMin('abc')).toBe(4)
-  expect(warmEveryMin('0')).toBe(4)
-  expect(warmEveryMin('0.5')).toBe(4)
-  expect(warmEveryMin('-3')).toBe(4)
-  expect(warmEveryMin('Infinity')).toBe(4)
+  expect(warmEveryMin('abc')).toBe(55)
+  expect(warmEveryMin('0')).toBe(55)
+  expect(warmEveryMin('0.5')).toBe(55)
+  expect(warmEveryMin('-3')).toBe(55)
+  expect(warmEveryMin('Infinity')).toBe(55)
   expect(warmEveryMin('120')).toBe(55)
-  // the exported constant is the same value in ms, and the default sits under a 5-minute cache
+  // the exported constant is the same value in ms, and the default sits under the 1-hour cache TTL
   expect(WARM_EVERY_MS).toBe(warmEveryMin(process.env.CR_WARM_EVERY_MIN) * MIN)
 })
 
@@ -359,14 +359,14 @@ test('closed and ping lines carry the window: armMin on both, the pings the wind
   expect(pings.map(l => l.pings)).toEqual(pings.map((_, i) => i + 1))
 })
 
-test('CR_WARM_ARM_MIN: default 30, 0 is off, valid value used, invalid or negative ignored, capped at 240', () => {
-  expect(warmArmMin(undefined)).toBe(30)
-  expect(warmArmMin('')).toBe(30)
+test('CR_WARM_ARM_MIN: default 120, 0 is off, valid value used, invalid or negative ignored, capped at 240', () => {
+  expect(warmArmMin(undefined)).toBe(120)
+  expect(warmArmMin('')).toBe(120)
   expect(warmArmMin('60')).toBe(60)
   expect(warmArmMin('0')).toBe(0)
-  expect(warmArmMin('abc')).toBe(30)
-  expect(warmArmMin('-5')).toBe(30)
-  expect(warmArmMin('Infinity')).toBe(30)
+  expect(warmArmMin('abc')).toBe(120)
+  expect(warmArmMin('-5')).toBe(120)
+  expect(warmArmMin('Infinity')).toBe(120)
   expect(warmArmMin('600')).toBe(240)
   expect(WARM_ARM_MS).toBe(warmArmMin(process.env.CR_WARM_ARM_MIN) * MIN)
 })

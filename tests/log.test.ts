@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { type Engine, expect, mock, test } from 'claude-code/testing'
 
-import { clip, endLine, envLogPaths, fromJsonl, isAbsoluteDir, isTempCwd, launchLine, legacyLogPaths, mdAll, mdOf, projectLogPaths, projectName, reviewPrompt, sessionIds, skillsNamed, taskLine, toJsonl, totalsOf, verdictOf, mainLine } from '../hooks/sessionlog'
+import { clip, endLine, envLogPaths, fromJsonl, isAbsoluteDir, isTempCwd, launchLine, legacyLogPaths, mdAll, mdOf, projectLogPaths, projectName, reviewPrompt, sessionIds, skillsNamed, taskLine, toJsonl, totalsOf, verdictOf, mainLine, countTool, handsOnOf } from '../hooks/sessionlog'
 
 // The session log: written by the hooks, one JSON line per event, nothing from a payload, a prompt body or an environment value.
 
@@ -381,4 +381,66 @@ test('totals are summed from the lines, per model, with "prices missing" where a
   expect(t.agents).toEqual({ in: 50, out: 5 })
   expect(Object.keys(t.byModel)).toEqual(['fable', 'haiku'])
   expect(mdOf(lines)).toContain('- Cost: prices missing')
+})
+
+// The main thread's own tool calls, by name, per turn
+const mainLines = (written: Record<string, string>) => fromJsonl(jsonlOf(written).text).filter(l => l.t === 'main')
+const finish = ($: Engine, turnId: string) => $.turn.complete({ turnId, reason: 'answer', isAborted: false, durationMs: 1000, answer: '', usage: usage(10, 5, 0, 0, 'claude-fable-5-2') })
+
+test('main-thread tool calls are counted by name per turn, subagent calls are not, and the count resets', async ($, on) => {
+  const written = world(on)
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'cr-orchestrator', args: 'off', ...CMD })
+  await $.turn.start({ turnId: 't1', text: 'first' })
+  await $.tool.call({ tool: 'Read', file_path: 'C:/work/site/SECRETPATH.ts' })
+  await $.tool.call({ tool: 'Read', file_path: 'C:/work/site/other.ts' })
+  await $.tool.call({ tool: 'Bash', command: 'echo BASHSECRET' })
+  await $.tool.call({ tool: 'mcp__vercel__get_deployment' })
+  await $.agent.spawn({ ...SPAWN, tool_use_id: 'u1', prompt: 'do it' })
+  // inside the subagent: not the main thread's work
+  await $.tool.call({ tool: 'Read', agentId: 'a1', file_path: 'C:/work/site/x.ts' })
+  await $.tool.call({ tool: 'Edit', agentId: 'a1', file_path: 'C:/work/site/x.ts' })
+  await $.tool.call({ tool: 'Bash', agentId: 'a1', command: 'ls' })
+  await finish($, 't1')
+  // the next turn starts from zero
+  await $.turn.start({ turnId: 't2', text: 'second' })
+  await $.tool.call({ tool: 'Skill', skill: 'x' })
+  await finish($, 't2')
+  await $.turn.start({ turnId: 't3', text: 'third' })
+  await finish($, 't3')
+  const mains = mainLines(written)
+  expect(mains).toHaveLength(3)
+  expect(mains[0]).toMatchObject({ tools: { Read: 2, Bash: 1, mcp__vercel__get_deployment: 1 }, handsOn: 3, guardBlocked: 0 })
+  expect(mains[0]?.tools).not.toHaveProperty('Edit')
+  expect(mains[1]).toMatchObject({ tools: { Skill: 1 }, handsOn: 0, guardBlocked: 0 })
+  expect(mains[2]).toMatchObject({ tools: {}, handsOn: 0, guardBlocked: 0 })
+  // names only: no path, command or input
+  const text = jsonlOf(written).text
+  expect(text).not.toContain('SECRETPATH')
+  expect(text).not.toContain('BASHSECRET')
+})
+
+test('a call the guard refuses is counted as guardBlocked, not as a tool', async ($, on) => {
+  const written = world(on)
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'cr-orchestrator', args: 'on', ...CMD })
+  await $.turn.start({ turnId: 't1', text: 'first' })
+  await $.tool.call({ tool: 'Bash', command: 'ls' })
+  await $.tool.call({ tool: 'Edit', file_path: 'C:/work/site/src/a.ts' })
+  await $.tool.call({ tool: 'SendMessage', to: 'a1', message: 'hi' })
+  await finish($, 't1')
+  const main = mainLines(written)[0]
+  expect(main).toMatchObject({ tools: { SendMessage: 1 }, handsOn: 0, guardBlocked: 2 })
+  expect(main?.tools).not.toHaveProperty('Bash')
+})
+
+test('countTool and handsOnOf: counting, the hands-on sum, and the cap on distinct names', () => {
+  let c = countTool(countTool(countTool({}, 'Read'), 'Read'), 'Bash')
+  expect(c).toEqual({ Read: 2, Bash: 1 })
+  expect(handsOnOf({ ...c, Skill: 5, Agent: 3, NotebookEdit: 1, Glob: 1, Grep: 1, Write: 1, Edit: 1 })).toBe(8)
+  expect(countTool({}, '  ')).toEqual({})
+  for (let i = 0; i < 60; i += 1) c = countTool(c, `mcp__s__t${i}`)
+  expect(Object.keys(c).length).toBeLessThanOrEqual(41)
+  expect(c.other).toBe(22)
+  expect(mainLine(0, 1, { model: 'm', effort: null, in: 1, cached: 0, out: 1, cost: null, sec: 1 })).not.toHaveProperty('tools')
 })

@@ -39,8 +39,26 @@ export const endLine = (at: number, n: number, e: { id: string; agent: string; m
   t: 'end', at, n, id: clip(e.id, 60), agent: clip(e.agent, 60), model: clip(e.model, 60), in: num(e.in), cached: num(e.cached), out: num(e.out), cost: e.cost, sec: Math.round(num(e.sec)), turns: num(e.turns), end: e.end,
 })
 
-export const mainLine = (at: number, n: number, m: { model: string; effort: string | null; in: number; cached: number; out: number; cost: number | null; sec: number }): Line => ({
+// Tool names the main thread called during one turn, with a count each. Only names: never an input, path, command or content.
+// Calls made inside a subagent are never counted here (their tool.call carries an agentId); a call the guard refused is not
+// counted either, it is `guardBlocked`.
+export type ToolCounts = Record<string, number>
+// The tools that mean the orchestrator is doing the work itself rather than delegating
+export const HANDS_ON_TOOLS: readonly string[] = ['Read', 'Edit', 'Write', 'Bash', 'Grep', 'Glob', 'NotebookEdit']
+const MAX_TOOL_NAMES = 40
+export function countTool(counts: Readonly<ToolCounts>, tool: string): ToolCounts {
+  const name = clip(tool, 60)
+  if (name === '') return { ...counts }
+  if (!Object.hasOwn(counts, name) && Object.keys(counts).length >= MAX_TOOL_NAMES) return { ...counts, other: (Object.hasOwn(counts, 'other') ? counts.other ?? 0 : 0) + 1 }
+  return { ...counts, [name]: (Object.hasOwn(counts, name) ? counts[name] ?? 0 : 0) + 1 }
+}
+export const handsOnOf = (counts: Readonly<ToolCounts>): number => HANDS_ON_TOOLS.reduce((a, t) => a + (Object.hasOwn(counts, t) ? num(counts[t]) : 0), 0)
+
+// tools / handsOn / guardBlocked are the main thread's own work in this turn; left out when the caller passes none (older callers)
+export const mainLine = (at: number, n: number, m: { model: string; effort: string | null; in: number; cached: number; out: number; cost: number | null; sec: number; tools?: ToolCounts; guardBlocked?: number }): Line => ({
   t: 'main', at, n, model: clip(m.model, 60), effort: m.effort, in: num(m.in), cached: num(m.cached), out: num(m.out), cost: m.cost, sec: Math.round(num(m.sec)),
+  ...(m.tools ? { tools: Object.fromEntries(Object.entries(m.tools).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).slice(0, MAX_TOOL_NAMES + 1).map(([k, v]) => [clip(k, 60), Math.max(0, Math.round(num(v)))])), handsOn: handsOnOf(m.tools) } : {}),
+  ...(m.guardBlocked !== undefined ? { guardBlocked: Math.max(0, Math.round(num(m.guardBlocked))) } : {}),
 })
 
 // Programs whose second word, when it is a plain lowercase word, is a subcommand ("git push", "gh auth", "npm run").

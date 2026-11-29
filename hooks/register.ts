@@ -4,7 +4,7 @@ import type { Agent, Effort, Model, Route, Task, Who } from '../types'
 import { JEV_TIMEOUT_MS, type JevPick, askJev } from './jev'
 import { DEFAULT_OPTIONS, OPTION_ALIASES, OPTION_COMMANDS, WARM_ARM_MS, WARM_AUTO, WARM_EVERY_MS, WARM_MAX_MS, applyArgs, normalize, sizeText } from './options'
 import { type Pin, directiveOf, guard, managerVerdict, toLevel } from './guard'
-import { type End, type Line, type LogPaths, REVIEW_AGENT, blockLine, clip, dateOf, endLine, envLogPaths, fallbackLine, followLine, fromJsonl, isAbsoluteDir, isTempCwd, launchLine, legacyDir, legacyLogPaths, mainLine, mcpLine, mdAll, mdOf, pathsIn, probeLine, projectLogPaths, projectName, reviewPrompt, rowsOf, sessionIds, sessionLine, skillLine, skillsNamed, stamp, taskLine, toJsonl, verdictLine, verdictOf, warmLine, workflowLine } from './sessionlog'
+import { type End, type Line, type LogPaths, type ToolCounts, REVIEW_AGENT, blockLine, clip, countTool, dateOf, endLine, envLogPaths, fallbackLine, followLine, fromJsonl, isAbsoluteDir, isTempCwd, launchLine, legacyDir, legacyLogPaths, mainLine, mcpLine, mdAll, mdOf, pathsIn, probeLine, projectLogPaths, projectName, reviewPrompt, rowsOf, sessionIds, sessionLine, skillLine, skillsNamed, stamp, taskLine, toJsonl, verdictLine, verdictOf, warmLine, workflowLine } from './sessionlog'
 import { type EnvFacts, type Front, type Io, agentDirs, costOf, deckText, effortForHeld, envFacts, envWarnings, findFront, isBuiltin, isRouted, mergePrices, parsePrices, pricesEmpty, whoSets } from './orchestrate'
 import { type Els, type Snapshot, drawBand, drawStrip } from './band'
 import { drawPane } from './pane'
@@ -38,6 +38,10 @@ let terminal = false
 let turnId = ''
 let turnText = ''
 let turnTools: string[] = []
+// The main thread's own tool calls since its last logged turn (name -> count, see countTool) and the guard refusals among them.
+// Subagent calls never get here. Written onto the main line at turn.complete, then reset.
+let mainToolCounts: ToolCounts = {}
+let mainGuardBlocked = 0
 // Cost guards: the session cost when this turn began, and a "@model:effort" prompt prefix
 let turnCostStart = 0
 let turnPin: Pin | null = null
@@ -56,9 +60,9 @@ const BUSY_STUCK_MS = 20 * 60 * 1000
 const skipLogged = new Set<string>()
 let skipPeriod: number | null = null
 let idleSince: number | null = null
-// Keep-warm window events in the log: t 'warm' with an `event` field (armed, closed, ping-failed, skipped, heartbeat).
+// Keep-warm window events in the log: t 'warm' with an `event` field (armed, closed, ping, ping-failed, skipped, heartbeat).
 // armed carries armMin and everyMin (window and ping interval, minutes); closed carries armMin and pings (pings the window used).
-// Ping and skip lines (no `event`) keep their shape. Only counts, timings and reason codes, never text.
+// Ping lines carry event:'ping'; skip lines (no `event`) keep their shape. Only counts, timings and reason codes, never text.
 const HEARTBEAT_MS = 10 * 60 * 1000
 let lastHeartbeatAt: number | null = null
 // The warmUntil whose end was already logged as a closed event
@@ -498,6 +502,8 @@ export const register: Register = on => {
     lastProbeAt = null
     lastMainModel = ''
     busy = false
+    mainToolCounts = {}
+    mainGuardBlocked = 0
     busySince = 0
     lastStepAt = 0
     skipLogged.clear()
@@ -611,7 +617,7 @@ export const register: Register = on => {
       // The seconds counters are Text, which a blit does not reach: redraw once a second
       if (frame % 10 === 0) $.ui.invalidate('ui.render')
     })
-    // Keep-warm: once a minute, ping the cache if the window is open and the main thread has been idle for WARM_EVERY_MS (4 min by default)
+    // Keep-warm: once a minute, ping the cache if the window is open and the main thread has been idle for WARM_EVERY_MS (55 min by default; the cache TTL is 1 h)
     $.clock.every(60_000, async () => {
       const now = await $.clock.now()
       const { warmUntil } = await read($, options)
@@ -675,7 +681,7 @@ export const register: Register = on => {
         ? { cached: u.cache_read_input_tokens ?? 0, written: u.cache_creation_input_tokens ?? 0, in: u.input_tokens ?? 0, out: u.output_tokens ?? 0, model: lastMainModel }
         : { usage: 'none' as const, model: lastMainModel }
       windowPings += 1
-      await emit($, warmLine(now, taskNo, { minutesLeft: (warmUntil - now) / 60_000, ok, ...(windowArmMin > 0 ? { armMin: windowArmMin, pings: windowPings } : {}), ...counts }))
+      await emit($, { ...warmLine(now, taskNo, { minutesLeft: (warmUntil - now) / 60_000, ok, ...(windowArmMin > 0 ? { armMin: windowArmMin, pings: windowPings } : {}), ...counts }), event: 'ping' })
       if (!ok) {
         await emit($, warmEvent(now, taskNo, 'ping-failed', { error: failure === null ? 'not-answered' : errorClass(failure) }))
         await emit($, warmEvent(now, taskNo, 'closed', { reason: 'failed-ping', until: warmUntil, armMin: windowArmMin, pings: windowPings }))
@@ -994,6 +1000,7 @@ export const register: Register = on => {
       const denied = managerVerdict(e.tool, e as unknown as Record<string, unknown>, { home, cwd: sessionCwd })
       if (denied !== null) {
         const task = turnId
+        mainGuardBlocked += 1
         await update($, tasks, list => list.map(t => (t.id === task ? { ...t, blocks: (t.blocks ?? 0) + 1 } : t)))
         const command = (e as unknown as Record<string, unknown>).command
         await emit($, blockLine(await $.clock.now(), taskNo, { ...denied, ...(typeof command === 'string' ? { command } : {}) }))
@@ -1027,7 +1034,10 @@ export const register: Register = on => {
       currentWorkflow = named
       await emit($, workflowLine(await $.clock.now(), taskNo, named || null))
     }
-    if (!e.agentId) turnTools = [...turnTools.slice(-49), e.tool]
+    if (!e.agentId) {
+      turnTools = [...turnTools.slice(-49), e.tool]
+      mainToolCounts = countTool(mainToolCounts, e.tool)
+    }
     // An Agent call's own effort rides with the spawn that follows it, which does not carry it
     if (e.tool === 'Agent' && typeof e.effort === 'string') {
       if (callEfforts.size > 50) callEfforts.clear()
@@ -1192,8 +1202,12 @@ export const register: Register = on => {
         }
       } else if (!agentId) {
         // A turn with no tokens and no model (a keep-warm fork, an aborted turn) is not a record
-        const empty = !model && split.tokensIn + split.tokensCached + split.tokensOut + split.tokensWrite === 0
-        if (!empty) await emit($, mainLine(at, taskNo, { model: model || '—', effort: (await read($, route))?.effort ?? null, in: split.tokensIn, cached: split.tokensCached, out: split.tokensOut, cost, sec: seconds }))
+        const tools = mainToolCounts
+        const guardBlocked = mainGuardBlocked
+        mainToolCounts = {}
+        mainGuardBlocked = 0
+        const empty = !model && split.tokensIn + split.tokensCached + split.tokensOut + split.tokensWrite === 0 && Object.keys(tools).length === 0 && guardBlocked === 0
+        if (!empty) await emit($, mainLine(at, taskNo, { model: model || '—', effort: (await read($, route))?.effort ?? null, in: split.tokensIn, cached: split.tokensCached, out: split.tokensOut, cost, sec: seconds, tools, guardBlocked }))
         // The report is rewritten after each main turn, so a session that never sees session.end (a spare one) still has it
         if (logPath) await writeMd($, at)
       }
