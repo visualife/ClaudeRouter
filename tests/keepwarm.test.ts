@@ -1,7 +1,7 @@
 import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 
-import { WARM_DEFAULT_MS, WARM_EVERY_MS, warmAuto, warmEveryMin } from '../hooks/options'
+import { WARM_ARM_MS, WARM_EVERY_MS, warmArmMin, warmAuto, warmEveryMin } from '../hooks/options'
 import { fromJsonl, warmLine } from '../hooks/sessionlog'
 
 // Keep-warm: busy cannot stay stuck, no due ping is skipped silently, and each ping logs what the cache did.
@@ -202,8 +202,8 @@ test('event armed: /cr-warm logs the window with its minutes and deadline, no te
   const { events } = world(on)
   await start($, '2h')
   expect(events()).toHaveLength(1)
-  expect(events('armed')[0]).toMatchObject({ t: 'warm', event: 'armed', via: 'command', minutes: 120, until: T0 + 120 * MIN })
-  expect(Object.keys(events('armed')[0] ?? {}).sort()).toEqual(['at', 'event', 'minutes', 'n', 't', 'until', 'via'])
+  expect(events('armed')[0]).toMatchObject({ t: 'warm', event: 'armed', via: 'command', minutes: 120, armMin: 120, everyMin: EVERY, until: T0 + 120 * MIN })
+  expect(Object.keys(events('armed')[0] ?? {}).sort()).toEqual(['armMin', 'at', 'event', 'everyMin', 'minutes', 'n', 't', 'until', 'via'])
 })
 
 test('event closed: deadline passed logs once, /cr-warm off logs once, never-armed off logs nothing', { timeoutMs: 120_000 }, async ($, on) => {
@@ -293,7 +293,7 @@ test('no per-tick spam: an hour of idle window writes only heartbeats, one not-d
 })
 
 // ── Auto-arm: the first real main-thread request opens a window, requests roll it, /cr-warm off and CR_WARM_AUTO=0 stop it ──
-const DEFAULT_MIN = WARM_DEFAULT_MS / MIN
+const ARM_MIN = WARM_ARM_MS / MIN
 // A session nobody armed: no /cr-warm command
 const begin = ($: any) => $.session.start({ cwd: 'C:/work/site', surface: 'terminal', isInteractive: true })
 const request = async ($: any, id: string) => {
@@ -302,14 +302,14 @@ const request = async ($: any, id: string) => {
   await done($, id)
 }
 
-test('auto-arm: the first main request opens a WARM_DEFAULT_MS window and logs armed via auto', { timeoutMs: 120_000 }, async ($, on) => {
+test('auto-arm: the first main request opens a WARM_ARM_MS window and logs armed via auto', { timeoutMs: 120_000 }, async ($, on) => {
   const { clock, forks, events } = world(on)
   await begin($)
   expect(events()).toHaveLength(0)
   await request($, 't1')
   expect(events('armed')).toHaveLength(1)
-  expect(events('armed')[0]).toMatchObject({ event: 'armed', via: 'auto', minutes: DEFAULT_MIN, until: T0 + WARM_DEFAULT_MS })
-  expect(Object.keys(events('armed')[0] ?? {}).sort()).toEqual(['at', 'event', 'minutes', 'n', 't', 'until', 'via'])
+  expect(events('armed')[0]).toMatchObject({ event: 'armed', via: 'auto', minutes: ARM_MIN, armMin: ARM_MIN, everyMin: EVERY, until: T0 + WARM_ARM_MS })
+  expect(Object.keys(events('armed')[0] ?? {}).sort()).toEqual(['armMin', 'at', 'event', 'everyMin', 'minutes', 'n', 't', 'until', 'via'])
   // the window works: a ping goes out after one idle interval
   await idle(clock, EVERY + 1)
   expect(forks()).toBe(1)
@@ -328,19 +328,47 @@ test('auto-arm: a sub-agent request does not arm a window', { timeoutMs: 120_000
   expect(forks()).toBe(0)
 })
 
-test('auto-arm rolls: a request pushes the deadline to now + WARM_DEFAULT_MS, a ping does not', { timeoutMs: 120_000 }, async ($, on) => {
+test('auto-arm rolls: a request pushes the deadline to now + WARM_ARM_MS, a ping does not', { timeoutMs: 120_000 }, async ($, on) => {
   const { clock, events } = world(on)
   await begin($)
   await request($, 't1')
-  await idle(clock, 60)
+  const gap = ARM_MIN / 2
+  await idle(clock, gap)
   await request($, 't2')
-  // past the first deadline (T0 + default) the window is still open
-  await idle(clock, DEFAULT_MIN - 60 + 30)
+  // past the first deadline (T0 + ARM_MIN) the window is still open
+  await idle(clock, ARM_MIN / 2 + 5)
   expect(events('closed')).toHaveLength(0)
-  // pings in between extended nothing: it closes at the second request's time + WARM_DEFAULT_MS
-  await idle(clock, 60)
-  expect(events('closed').map(l => [l.reason, l.until])).toEqual([['deadline', T0 + 60 * MIN + WARM_DEFAULT_MS]])
+  // pings in between extended nothing: it closes at the second request's time + WARM_ARM_MS
+  await idle(clock, ARM_MIN)
+  expect(events('closed').map(l => [l.reason, l.until])).toEqual([['deadline', T0 + gap * MIN + WARM_ARM_MS]])
   expect(events('armed')).toHaveLength(1)
+})
+
+test('closed and ping lines carry the window: armMin on both, the pings the window used on closed', { timeoutMs: 120_000 }, async ($, on) => {
+  const { clock, forks, events, warmLines } = world(on)
+  await begin($)
+  await request($, 't1')
+  await idle(clock, ARM_MIN + 5)
+  const closed = events('closed')
+  expect(closed).toHaveLength(1)
+  expect(closed[0]).toMatchObject({ reason: 'deadline', armMin: ARM_MIN, pings: forks() })
+  expect(forks()).toBeGreaterThan(0)
+  const pings = warmLines().filter(l => l.ok === true)
+  expect(pings.length).toBe(forks())
+  expect(pings.every(l => l.armMin === ARM_MIN)).toBe(true)
+  expect(pings.map(l => l.pings)).toEqual(pings.map((_, i) => i + 1))
+})
+
+test('CR_WARM_ARM_MIN: default 30, 0 is off, valid value used, invalid or negative ignored, capped at 240', () => {
+  expect(warmArmMin(undefined)).toBe(30)
+  expect(warmArmMin('')).toBe(30)
+  expect(warmArmMin('60')).toBe(60)
+  expect(warmArmMin('0')).toBe(0)
+  expect(warmArmMin('abc')).toBe(30)
+  expect(warmArmMin('-5')).toBe(30)
+  expect(warmArmMin('Infinity')).toBe(30)
+  expect(warmArmMin('600')).toBe(240)
+  expect(WARM_ARM_MS).toBe(warmArmMin(process.env.CR_WARM_ARM_MIN) * MIN)
 })
 
 test('a manual window is not shortened, extended or taken over by a request', { timeoutMs: 120_000 }, async ($, on) => {

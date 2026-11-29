@@ -128,10 +128,14 @@ export const blockLine = (at: number, n: number, b: { tool: string; target: stri
 // (cached = cache-read tokens: a large number proves the main prefix was kept; written = cache-write tokens).
 // usage:'none': the fork result carried no usage.
 export type WarmSkip = 'busy' | 'no-request' | 'window-closed'
-export type WarmFacts = { minutesLeft: number; ok: boolean; skip?: WarmSkip; cached?: number; written?: number; in?: number; out?: number; model?: string; usage?: 'none' }
+// armMin: the window this ping belongs to, in minutes (the auto-arm setting, or the minutes of a manual window).
+// pings: this window's ping count so far, this one included. Both are left out when no window is known.
+export type WarmFacts = { minutesLeft: number; ok: boolean; skip?: WarmSkip; armMin?: number; pings?: number; cached?: number; written?: number; in?: number; out?: number; model?: string; usage?: 'none' }
 export const warmLine = (at: number, n: number, w: WarmFacts): Line => ({
   t: 'warm', at, n, minutesLeft: Math.max(0, Math.round(num(w.minutesLeft))), ok: w.ok,
   ...(w.skip ? { skip: w.skip } : {}),
+  ...(w.armMin !== undefined ? { armMin: Math.round(num(w.armMin) * 100) / 100 } : {}),
+  ...(w.pings !== undefined ? { pings: Math.max(0, Math.round(num(w.pings))) } : {}),
   ...(w.usage === 'none' ? { usage: 'none' } : {}),
   ...(w.cached !== undefined ? { cached: Math.round(num(w.cached)) } : {}),
   ...(w.written !== undefined ? { written: Math.round(num(w.written)) } : {}),

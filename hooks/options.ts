@@ -48,21 +48,35 @@ export function warmEveryMin(raw: string | undefined): number {
 }
 const envMin = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.CR_WARM_EVERY_MIN
 export const WARM_EVERY_MS = warmEveryMin(envMin) * 60 * 1000
+// WARM_DEFAULT_MS is the window a bare /cr-warm opens by hand; the auto-arm window is WARM_ARM_MS below.
 export const WARM_DEFAULT_MS = 2 * 60 * 60 * 1000
 export const WARM_MAX_MS = 8 * 60 * 60 * 1000
-// Auto-arm: the first real main-thread request of a session opens a window (WARM_DEFAULT_MS), and each later request rolls it on.
-// On by default; CR_WARM_AUTO=0 (or off, false) turns it off, anything else, unset or unreadable leaves it on.
+// Auto-arm window: how long the first real request, and each later one, keeps the cache warm. Every ping is a top-model call, so it is short.
+// CR_WARM_ARM_MIN, minutes: unset, invalid or negative falls back to 30, over 240 is capped at 240, 0 turns auto-arm off.
+export const WARM_DEFAULT_ARM_MIN = 30
+export const WARM_MAX_ARM_MIN = 240
+export function warmArmMin(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return WARM_DEFAULT_ARM_MIN
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 0) return WARM_DEFAULT_ARM_MIN
+  return Math.min(n, WARM_MAX_ARM_MIN)
+}
+const envArm = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.CR_WARM_ARM_MIN
+export const WARM_ARM_MIN = warmArmMin(envArm)
+export const WARM_ARM_MS = WARM_ARM_MIN * 60 * 1000
+// Auto-arm: the first real main-thread request of a session opens a window (WARM_ARM_MS), and each later request rolls it on.
+// On by default; CR_WARM_AUTO=0 (or off, false) or CR_WARM_ARM_MIN=0 turns it off, anything else, unset or unreadable leaves it on.
 export function warmAuto(raw: string | undefined): boolean {
   return !['0', 'off', 'false'].includes((raw ?? '').trim().toLowerCase())
 }
 const envAuto = (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env?.CR_WARM_AUTO
-export const WARM_AUTO = warmAuto(envAuto)
+export const WARM_AUTO = warmAuto(envAuto) && WARM_ARM_MS > 0
 
 export const USAGE = [
   '/cr                 open the pane, and bring back a closed band',
   '/cr-engine jev      let Jev pick the model tier (needs TYPESAFE_API_KEY)',
   '/cr-engine rules    use the local keyword rules (default)',
-  '/cr-warm [2h]       keep the prompt cache warm for 2h (max 8h); it is armed on its own by your first request (CR_WARM_AUTO=0 stops that)',
+  '/cr-warm [2h]       keep the prompt cache warm for 2h (max 8h); it is armed on its own by your first request for CR_WARM_ARM_MIN minutes, default 30 (CR_WARM_AUTO=0 or CR_WARM_ARM_MIN=0 stops that)',
   '/cr-warm off        stop keeping it warm and do not re-arm on its own for the rest of the session (/cr-kw is the short form)',
   '/cr-pin sonnet [medium]  force a model (and effort) from the next request, even mid-turn',
   '/cr-pin auto        let the router decide again',

@@ -2,7 +2,7 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 import type { Agent, Effort, Model, Route, Task, Who } from '../types'
 import { JEV_TIMEOUT_MS, type JevPick, askJev } from './jev'
-import { DEFAULT_OPTIONS, OPTION_ALIASES, OPTION_COMMANDS, WARM_AUTO, WARM_DEFAULT_MS, WARM_EVERY_MS, WARM_MAX_MS, applyArgs, normalize, sizeText } from './options'
+import { DEFAULT_OPTIONS, OPTION_ALIASES, OPTION_COMMANDS, WARM_ARM_MS, WARM_AUTO, WARM_EVERY_MS, WARM_MAX_MS, applyArgs, normalize, sizeText } from './options'
 import { type Pin, directiveOf, guard, managerVerdict, toLevel } from './guard'
 import { type End, type Line, type LogPaths, REVIEW_AGENT, blockLine, clip, dateOf, endLine, envLogPaths, fallbackLine, followLine, fromJsonl, isAbsoluteDir, isTempCwd, launchLine, legacyDir, legacyLogPaths, mainLine, mcpLine, mdAll, mdOf, pathsIn, probeLine, projectLogPaths, projectName, reviewPrompt, rowsOf, sessionIds, sessionLine, skillLine, skillsNamed, stamp, taskLine, toJsonl, verdictLine, verdictOf, warmLine, workflowLine } from './sessionlog'
 import { type EnvFacts, type Front, type Io, agentDirs, costOf, deckText, effortForHeld, envFacts, envWarnings, findFront, isBuiltin, isRouted, mergePrices, parsePrices, pricesEmpty, whoSets } from './orchestrate'
@@ -57,6 +57,7 @@ const skipLogged = new Set<string>()
 let skipPeriod: number | null = null
 let idleSince: number | null = null
 // Keep-warm window events in the log: t 'warm' with an `event` field (armed, closed, ping-failed, skipped, heartbeat).
+// armed carries armMin and everyMin (window and ping interval, minutes); closed carries armMin and pings (pings the window used).
 // Ping and skip lines (no `event`) keep their shape. Only counts, timings and reason codes, never text.
 const HEARTBEAT_MS = 10 * 60 * 1000
 let lastHeartbeatAt: number | null = null
@@ -66,6 +67,11 @@ let closedLogged = 0
 // and whether /cr-warm off ended auto-arm for this session
 let autoUntil = 0
 let autoOff = false
+// The open window's length in minutes (auto: CR_WARM_ARM_MIN, manual: the minutes asked for) and the pings it has used so far.
+// Both ride on the ping lines and the closed event, so a window's cost can be read from the log. Reset on every arm.
+let windowArmMin = 0
+let windowPings = 0
+const openWindow = (armMin: number): void => { windowArmMin = armMin; windowPings = 0 }
 const warmEvent = (at: number, n: number, event: string, facts: Record<string, string | number | boolean>): Line => ({ t: 'warm', at, n, event, ...facts })
 // An error's class name only, never its message
 const errorClass = (err: unknown): string => (err instanceof Error ? err.name : typeof err).replace(/[^\w.-]/g, '').slice(0, 40) || 'unknown'
@@ -370,10 +376,12 @@ async function runOption($: EngineInterface, sub: string, args: string): Promise
     if (args.trim().toLowerCase() === 'off') autoOff = true
     if (next.warmUntil > now) {
       lastHeartbeatAt = now
-      await emit($, warmEvent(now, taskNo, 'armed', { via: 'command', until: next.warmUntil, minutes: Math.round((next.warmUntil - now) / 60_000) }))
+      const minutes = Math.round((next.warmUntil - now) / 60_000)
+      openWindow(minutes)
+      await emit($, warmEvent(now, taskNo, 'armed', { via: 'command', until: next.warmUntil, minutes, armMin: minutes, everyMin: WARM_EVERY_MS / 60_000 }))
     } else if (current.warmUntil > now) {
       lastHeartbeatAt = null
-      await emit($, warmEvent(now, taskNo, 'closed', { reason: 'off', until: current.warmUntil }))
+      await emit($, warmEvent(now, taskNo, 'closed', { reason: 'off', until: current.warmUntil, armMin: windowArmMin, pings: windowPings }))
     }
   }
   // /cr-fable reset and /cr-fable off: the fallback ends now
@@ -619,7 +627,7 @@ export const register: Register = on => {
       if (warmUntil > 0 && warmUntil <= now && closedLogged !== warmUntil) {
         closedLogged = warmUntil
         lastHeartbeatAt = null
-        await emit($, warmEvent(now, taskNo, 'closed', { reason: 'deadline', until: warmUntil }))
+        await emit($, warmEvent(now, taskNo, 'closed', { reason: 'deadline', until: warmUntil, armMin: windowArmMin, pings: windowPings }))
       }
       if (warmUntil > now && !busy) {
         // Heartbeat: every 10 min while the window is open and idle, so a missing ping can be told from a dead tick
@@ -642,7 +650,7 @@ export const register: Register = on => {
         // No silent skip: say why the due ping was not sent, once per reason per idle period
         if (due && !skipLogged.has(skip)) {
           skipLogged.add(skip)
-          await emit($, warmLine(now, taskNo, { minutesLeft: (warmUntil - now) / 60_000, ok: false, skip }))
+          await emit($, warmLine(now, taskNo, { minutesLeft: (warmUntil - now) / 60_000, ok: false, skip, ...(windowArmMin > 0 ? { armMin: windowArmMin, pings: windowPings } : {}) }))
         }
         return
       }
@@ -666,10 +674,11 @@ export const register: Register = on => {
       const counts = u
         ? { cached: u.cache_read_input_tokens ?? 0, written: u.cache_creation_input_tokens ?? 0, in: u.input_tokens ?? 0, out: u.output_tokens ?? 0, model: lastMainModel }
         : { usage: 'none' as const, model: lastMainModel }
-      await emit($, warmLine(now, taskNo, { minutesLeft: (warmUntil - now) / 60_000, ok, ...counts }))
+      windowPings += 1
+      await emit($, warmLine(now, taskNo, { minutesLeft: (warmUntil - now) / 60_000, ok, ...(windowArmMin > 0 ? { armMin: windowArmMin, pings: windowPings } : {}), ...counts }))
       if (!ok) {
         await emit($, warmEvent(now, taskNo, 'ping-failed', { error: failure === null ? 'not-answered' : errorClass(failure) }))
-        await emit($, warmEvent(now, taskNo, 'closed', { reason: 'failed-ping', until: warmUntil }))
+        await emit($, warmEvent(now, taskNo, 'closed', { reason: 'failed-ping', until: warmUntil, armMin: windowArmMin, pings: windowPings }))
         lastHeartbeatAt = null
         autoUntil = 0
         await update($, options, o => ({ ...o, warmUntil: 0 }))
@@ -828,20 +837,21 @@ export const register: Register = on => {
       lastRequestAt = await $.clock.now()
       lastStepAt = lastRequestAt
       // Auto-arm: a real main-thread request opens a window when none is open and /cr-warm off did not end auto-arm.
-      // An auto window rolls: each request pushes the deadline to now + WARM_DEFAULT_MS (capped at now + WARM_MAX_MS), never back.
+      // An auto window rolls: each request pushes the deadline to now + WARM_ARM_MS (capped at now + WARM_MAX_MS), never back.
       // A manual window keeps its own deadline, and pings never get here, so they extend nothing.
       const at = lastRequestAt
       const until = normalize(await read($, options)).warmUntil
       if (until <= at) {
         if (WARM_AUTO && !autoOff) {
-          const armed = at + WARM_DEFAULT_MS
+          const armed = at + WARM_ARM_MS
           autoUntil = armed
           lastHeartbeatAt = at
           await update($, options, o => ({ ...o, warmUntil: armed }))
-          await emit($, warmEvent(at, taskNo, 'armed', { via: 'auto', until: armed, minutes: Math.round(WARM_DEFAULT_MS / 60_000) }))
+          openWindow(WARM_ARM_MS / 60_000)
+          await emit($, warmEvent(at, taskNo, 'armed', { via: 'auto', until: armed, minutes: Math.round(WARM_ARM_MS / 60_000), armMin: WARM_ARM_MS / 60_000, everyMin: WARM_EVERY_MS / 60_000 }))
         }
       } else if (autoUntil > 0 && until === autoUntil) {
-        const rolled = Math.min(Math.max(until, at + WARM_DEFAULT_MS), at + WARM_MAX_MS)
+        const rolled = Math.min(Math.max(until, at + WARM_ARM_MS), at + WARM_MAX_MS)
         if (rolled > until) {
           autoUntil = rolled
           await update($, options, o => ({ ...o, warmUntil: rolled }))
