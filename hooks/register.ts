@@ -359,7 +359,8 @@ async function runOption($: EngineInterface, sub: string, args: string): Promise
   const current = normalize(await read($, options))
   const { next, text } = applyArgs(`${sub} ${args}`, current, now)
   // Turning the orchestrator on needs its rules: a missing file is said, not confirmed
-  if (sub === 'orchestrator' && next && next.orchestrator !== 'off') {
+  const modelOnly = sub === 'orchestrator' && /^\s*model\b/i.test(args)
+  if (sub === 'orchestrator' && next && next.orchestrator !== 'off' && !modelOnly) {
     const rules = await loadRules($)
     if (rules === null) return { text: `orchestrator not turned on: the rules file is missing or empty: ${rulesPath()}. Create it, then run the command again.` }
     const size = byteLength(rules)
@@ -881,12 +882,20 @@ export const register: Register = on => {
     if (claudeMode || lockMain || (heldModel && heldEffort)) {
       const level = toLevel(e.effort)
       const shown: Model = family ?? 'fable'
-      if (!e.agentId) lastMainModel = e.model
-      const passed = yield* next(e)
+      // The orchestrator's own model: Fable by default (Opus while Fable is out), Opus, or the session's own with keep.
+      // A pin or an "@model" prefix never reaches here (lockMain is false), so they still win.
+      // An unknown model id (family null) is never rewritten.
+      const orchPick: Model | null = !claudeMode && !e.agentId && orchestrating && family !== null && opts.orchModel !== 'keep'
+        ? (opts.orchModel === 'fable' && fableOut ? 'opus' : opts.orchModel) : null
+      const out = orchPick ? { ...e, model: idFor(orchPick, e.model) } : e
+      const shownModel: Model = orchPick ?? shown
+      if (!e.agentId) lastMainModel = out.model
+      const passed = yield* next(out)
       const why = claudeMode ? 'claude code mode · routing off' : e.agentId
         ? (sub ? `model ${sub.who.model} · effort ${sub.who.effort} · left as they are` : `${family} lock · agent left as it is`)
+        : orchPick ? `orchestrator · manager on ${orchPick}${orchPick !== opts.orchModel ? ' (Fable out of usage)' : ''}`
         : orchestrating && !(family === null || locked) ? 'orchestrator · your model choice is left as it is' : `${family ?? 'unknown model'} lock · your model choice is left as it is`
-      const kept: Route = { model: shown, effort: level ?? 'high', conf: 1, kept: true, by: 'rules', engineModel: e.model, source: e.agentId ? 'subagent' : 'main', why }
+      const kept: Route = { model: shownModel, effort: level ?? 'high', conf: 1, kept: true, by: 'rules', engineModel: out.model, source: e.agentId ? 'subagent' : 'main', why }
       await update($, route, () => kept)
       if (e.agentId) {
         const agentId = e.agentId
@@ -894,7 +903,7 @@ export const register: Register = on => {
       } else {
         const lockedTurn = taskOf(e.turnId)
         lastMain = null
-        await update($, tasks, list => patchTask(list, lockedTurn, { steps: e.index + 1, model: shown, effort: level ?? 'high' }))
+        await update($, tasks, list => patchTask(list, lockedTurn, { steps: e.index + 1, model: shownModel, effort: level ?? 'high' }))
       }
       return passed
     }

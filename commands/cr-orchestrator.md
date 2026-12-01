@@ -1,6 +1,6 @@
 ---
-description: "ClaudeRouter: orchestrator mode (manager only), hands on, or off"
-argument-hint: "<on|off|hands on>"
+description: "ClaudeRouter: orchestrator mode (manager only), hands on, or off; the manager's model"
+argument-hint: "<on|off|hands on|model fable|opus|keep>"
 disable-model-invocation: true
 ---
 [cr-cmd] cr-orchestrator $ARGUMENTS

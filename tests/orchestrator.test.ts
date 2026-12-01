@@ -282,7 +282,32 @@ test('orchestrator on: the main model is never rerouted; off, it is', async ($, 
   await $.command.run({ command: 'cr-orchestrator', args: 'on', ...CMD })
   await $.turn.start({ turnId: 't2', text: heavy })
   for await (const _ of $.turn.step({ turnId: 't2', index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) { /* drain */ }
-  expect(seen.sent).toEqual(['claude-opus-5-5/high', 'claude-sonnet-5-5/medium'])
+  await $.turn.complete({ turnId: 't2', reason: 'answer', isAborted: false, durationMs: 1, answer: '' })
+  // keep: the session's own model and effort pass through untouched, as before
+  expect((await $.command.run({ command: 'cr-orchestrator', args: 'model keep', ...CMD })).text).toMatch(/^orchestrator model: keep/)
+  await $.turn.start({ turnId: 't3', text: heavy })
+  for await (const _ of $.turn.step({ turnId: 't3', index: 0, model: 'claude-sonnet-5-5', effort: 'medium', messageCount: 1 })) { /* drain */ }
+  // on (default fable): the manager runs on Fable at the effort it arrived with, never rerouted by the prompt
+  expect(seen.sent).toEqual(['claude-opus-5-5/high', 'claude-fable-5-2/medium', 'claude-sonnet-5-5/medium'])
+})
+
+test('orchestrator model: opus sends the manager to Opus; the model command keeps the mode and the rules', async ($, on) => {
+  const seen = world(on)
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  expect((await $.command.run({ command: 'cr-orchestrator', args: 'model opus', ...CMD })).text).toBe('orchestrator model: opus')
+  expect((await $.command.run({ command: 'cr-status', args: '', ...CMD })).text).toMatch(/orchestrator: on \(manager only\) · model opus · rules loaded/)
+  expect((await $.command.run({ command: 'cr-orchestrator', args: 'model gpt', ...CMD })).text).toMatch(/^orchestrator model takes fable, opus or keep/)
+  await $.turn.start({ turnId: 't1', text: 'hi' })
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-sonnet-5-5', effort: 'high', messageCount: 1 })) { /* drain */ }
+  expect(seen.sent).toEqual(['claude-opus-5-5/high'])
+})
+
+test('orchestrator model: a pin or an @model prefix still wins over the manager model', async ($, on) => {
+  const seen = world(on)
+  await $.session.start({ cwd: CWD, surface: 'desktop', isInteractive: true })
+  await $.turn.start({ turnId: 't1', text: '@haiku:low list the files' })
+  for await (const _ of $.turn.step({ turnId: 't1', index: 0, model: 'claude-sonnet-5-5', effort: 'high', messageCount: 1 })) { /* drain */ }
+  expect(seen.sent.at(-1)).toBe('claude-haiku-5-5/low')
 })
 
 test('under a locked parent a sub-agent nothing sets inherits it; with the orchestrator on it is routed', async ($, on) => {
@@ -481,7 +506,7 @@ test('rules: turning the orchestrator on loads them into the main session and sa
   // never into a sub-agent's conversation
   expect(rows[0]?.agentId).toBeUndefined()
   // /cr-status shows the mode and whether the rules are loaded
-  expect((await $.command.run({ command: 'cr-status', args: '', ...CMD })).text).toMatch(/orchestrator: on \(manager only\) · rules loaded \(\d+ B\)/)
+  expect((await $.command.run({ command: 'cr-status', args: '', ...CMD })).text).toMatch(/orchestrator: on \(manager only\) · model fable · rules loaded \(\d+ B\)/)
   // on to hands on does not load them twice
   expect((await $.command.run({ command: 'cr-orchestrator', args: 'hands on', ...CMD })).text).toMatch(/^orchestrator: hands on · guard off · rules loaded/)
   expect(session.appended()).toHaveLength(1)

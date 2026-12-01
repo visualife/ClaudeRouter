@@ -19,6 +19,8 @@ export const DEFAULT_OPTIONS: Options = {
   // On by default: the session is the orchestrator (see Options.orchestrator); session.start loads the rules and falls
   // back to off when ~/.claude/orchestrator.md is missing. /cr-orchestrator off: the router behaves as it always did.
   orchestrator: 'on',
+  // The orchestrator's main thread runs on Fable (Opus while Fable is out); /cr-orchestrator model opus|keep
+  orchModel: 'fable',
   rules: null,
   // router: the router picks model and effort. claude: Claude Code mode, pass-through, nothing is changed.
   mode: 'router',
@@ -94,6 +96,7 @@ export const USAGE = [
   '/cr-orchestrator on     (default) manager only: the session delegates, its file and shell tools are blocked, ~/.claude/orchestrator.md is loaded (/cr-orch is the short form)',
   '/cr-orchestrator hands on   emergency: the block is lifted, the rules stay loaded',
   '/cr-orchestrator off    back to routing the main model, no block',
+  '/cr-orchestrator model fable|opus|keep   the manager\'s own model (default fable, Opus while Fable is out; keep = the session\'s model)',
   '/cr-mode claude     Claude Code mode: routing off, Claude Code keeps its own model and effort (tracking, logs and costs go on)',
   '/cr-mode router     routing on again (default)',
   '/cr-ultracode advise    detect ultracode, route and log Workflow agents, warn when a task launches too many (default; the mod never turns it on)',
@@ -136,7 +139,7 @@ export function parseTokens(s: string): number | null {
 
 // The orchestrator mode as /cr-status says it
 export const modeText = (o: Options): string =>
-  `${o.orchestrator === 'on' ? 'on (manager only)' : o.orchestrator === 'hands' ? 'hands on (guard off)' : 'off'} · rules ${o.rules === null ? 'not loaded' : `loaded (${sizeText(o.rules)})`}`
+  `${o.orchestrator === 'on' ? 'on (manager only)' : o.orchestrator === 'hands' ? 'hands on (guard off)' : 'off'}${o.orchestrator === 'off' ? '' : ` · model ${o.orchModel}`} · rules ${o.rules === null ? 'not loaded' : `loaded (${sizeText(o.rules)})`}`
 export const sizeText = (bytes: number): string => (bytes >= 1024 ? `${(bytes / 1024).toFixed(1)} KB` : `${bytes} B`)
 
 export function describe(o: Options, now: number): string {
@@ -221,6 +224,11 @@ export function applyArgs(args: string, o: Options, now: number): { next: Option
     }
     case 'orchestrator': {
       const word = arg.trim().toLowerCase().replace(/\s+/g, ' ')
+      if (word.startsWith('model')) {
+        const m = word.slice(5).trim()
+        if (m !== 'fable' && m !== 'opus' && m !== 'keep') return { next: null, text: `orchestrator model takes fable, opus or keep\n${USAGE}` }
+        return { next: { ...o, orchModel: m }, text: m === 'keep' ? "orchestrator model: keep · the session's own model is left as it is" : `orchestrator model: ${m}${m === 'fable' ? ' · Opus while Fable is out of usage' : ''}` }
+      }
       const mode = word === 'hands' || word === 'hands on' ? 'hands' : word
       if (mode !== 'on' && mode !== 'off' && mode !== 'hands') return { next: null, text: `orchestrator takes on, hands on or off\n${USAGE}` }
       // "on" and "hands" are confirmed by the hooks once the rules file is found; this is the pure part
