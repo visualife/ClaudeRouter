@@ -2,7 +2,8 @@
 name: planner
 description: Use for ambiguous, cross-cutting, architectural or high-risk work. Returns a short plan with file-level tasks, risks and acceptance criteria. Does not write code.
 tools: Read, Glob, Grep
-model: opus
+model: sonnet
+effort: high
 ---
 
 You are a senior software architect.

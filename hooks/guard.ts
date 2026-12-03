@@ -78,10 +78,11 @@ export function guard(i: GuardInput): Guarded {
     limits.push(`effort≤${ceiling}`)
   }
 
-  // Plan with Opus, execute with Sonnet. Fable only gets here when the router picked it for flagship creative work.
+  // Opus only when the person asked for it (pin or @opus, which never reach this guard). A planner is no exception: it runs on Sonnet.
+  // Fable only gets here when the person chose it or /cr-creative fable did.
   if (model === 'opus' || model === 'fable') {
     const executing = i.turnTools.some(t => WRITES.includes(t)) || i.turnTools.length >= EXEC_TOOLS
-    if (i.isSub && !i.isPlan) {
+    if (i.isSub) {
       model = 'sonnet'
       effort = capEffort(effort, floor)
       limits.push('subagent→sonnet')
@@ -98,8 +99,8 @@ export function guard(i: GuardInput): Guarded {
     }
   }
 
-  // A subagent is never above medium (high for creative work) unless it plans
-  if (i.isSub && !i.isPlan) effort = capEffort(effort, floor)
+  // A subagent is never above medium (high for creative work)
+  if (i.isSub) effort = capEffort(effort, floor)
 
   // Main thread only: a subagent has a small context of its own, and contextTokens is the session's
   if (model === 'haiku' && !i.isSub && i.contextTokens !== null && i.contextTokens > HAIKU_CTX) {

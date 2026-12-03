@@ -90,8 +90,8 @@ const FABLE_REPEAT_HOLD_MS = 15 * 60 * 1000
 const PROBE_EVERY_MS = 10 * 60 * 1000
 let lastFableLimitAt: number | null = null
 let lastProbeAt: number | null = null
-const FABLE_OUT_WARNING = 'Fable out of usage · Opus until '
-const FABLE_UNAVAILABLE_WARNING = 'Fable unavailable · Opus until '
+const FABLE_OUT_WARNING = 'Fable out of usage · Sonnet until '
+const FABLE_UNAVAILABLE_WARNING = 'Fable unavailable · Sonnet until '
 const isFableWarning = (w: string): boolean => w.startsWith(FABLE_OUT_WARNING) || w.startsWith(FABLE_UNAVAILABLE_WARNING)
 // The error details are read for words only, never kept: "usage", "limit" or "quota" without "overloaded" or "try again"
 const looksLikeUsageCap = (details: unknown): boolean => typeof details === 'string' && /usage|limit|quota/i.test(details) && !/overloaded|try again/i.test(details)
@@ -819,7 +819,7 @@ export const register: Register = on => {
         fableOut = { until, clock, note: '', prefix: FABLE_OUT_WARNING }
         lastFableLimitAt = null
         await update($, warnings, list => [...list.filter(w => !isFableWarning(w)), `${FABLE_OUT_WARNING}${clock}`])
-        await emit($, fallbackLine(now, { from: MODEL_IDS.fable, to: MODEL_IDS.opus, until, reason: 'rate_limit' }))
+        await emit($, fallbackLine(now, { from: MODEL_IDS.fable, to: MODEL_IDS.sonnet, until, reason: 'rate_limit' }))
       }
     }
     // The model itself is unavailable (not found, not on the plan, access denied, overloaded): the same hold as a usage cap
@@ -829,20 +829,20 @@ export const register: Register = on => {
       const clock = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
       fableOut = { until, clock, note: '', prefix: FABLE_UNAVAILABLE_WARNING }
       await update($, warnings, list => [...list.filter(w => !isFableWarning(w)), `${FABLE_UNAVAILABLE_WARNING}${clock}`])
-      await emit($, fallbackLine(now, { from: MODEL_IDS.fable, to: MODEL_IDS.opus, until, reason: 'unavailable' }))
+      await emit($, fallbackLine(now, { from: MODEL_IDS.fable, to: MODEL_IDS.sonnet, until, reason: 'unavailable' }))
     }
     return next(e)
   }).catch(($, e, next) => next(e))
 
   on('turn.step', async function* ($, request, next) {
-    // Fable out of usage: after the reset the state clears; until then a Fable request goes out as Opus, effort unchanged.
+    // Fable out of usage: after the reset the state clears; until then a Fable request goes out as Sonnet, effort unchanged.
     // This beats the Fable lock and claude mode, for the main thread and for sub-agents alike.
     if (fableOut && (await $.clock.now()) >= fableOut.until) {
       fableOut = null
       await update($, warnings, list => list.filter(w => !isFableWarning(w)))
     }
     const swapped = fableOut !== null && familyOf(request.model) === 'fable'
-    const e = swapped ? { ...request, model: MODEL_IDS.opus } : request
+    const e = swapped ? { ...request, model: MODEL_IDS.sonnet } : request
     const sub = e.agentId ? subagents.get(e.agentId) : undefined
     const meta = e.agentId ? agentMeta.get(e.agentId) : undefined
     if (meta) meta.steps += 1
@@ -909,11 +909,11 @@ export const register: Register = on => {
     if (claudeMode || lockMain || (heldModel && heldEffort)) {
       const level = toLevel(e.effort)
       const shown: Model = family ?? 'fable'
-      // The orchestrator's own model: Fable by default (Opus while Fable is out), Opus, or the session's own with keep.
+      // The orchestrator's own model: Fable by default (Sonnet while Fable is out), Opus, or the session's own with keep.
       // A pin or an "@model" prefix never reaches here (lockMain is false), so they still win.
       // An unknown model id (family null) is never rewritten.
       const orchPick: Model | null = !claudeMode && !e.agentId && orchestrating && family !== null && opts.orchModel !== 'keep'
-        ? (opts.orchModel === 'fable' && fableOut ? 'opus' : opts.orchModel) : null
+        ? (opts.orchModel === 'fable' && fableOut ? 'sonnet' : opts.orchModel) : null
       const out = orchPick ? { ...e, model: idFor(orchPick, e.model) } : e
       const shownModel: Model = orchPick ?? shown
       if (!e.agentId) lastMainModel = out.model
@@ -987,7 +987,7 @@ export const register: Register = on => {
       if (level) pick = { ...pick, effort: level }
     }
     // Fable is out: nothing the router or a pin picks may go to Fable
-    if (fableOut && pick.model === 'fable') pick = { ...pick, model: 'opus' }
+    if (fableOut && pick.model === 'fable') pick = { ...pick, model: 'sonnet' }
     const kept = familyOf(e.model) === pick.model
     const sentId = heldModel ? e.model : idFor(pick.model, e.model)
     if (!e.agentId) {
@@ -1148,8 +1148,8 @@ export const register: Register = on => {
       envEffort: env.effort,
     })
     const pick = pickRoute({ text, tools: [], subagentType: e.subagentType, creative: opts.creative })
-    // Subagents never start on Opus (or Fable) unless they plan: execution is Sonnet or Haiku
-    const spawnModel = (pick.model === 'opus' || pick.model === 'fable') && !isPlanner(e.subagentType) ? 'sonnet' : pick.model
+    // Subagents never start on Opus (or Fable), planners included: they run on Sonnet or Haiku
+    const spawnModel = (pick.model === 'opus' || pick.model === 'fable') ? 'sonnet' : pick.model
     // Orchestrator off: a locked session stays locked, subagents included. One that nothing sets inherits the parent's
     // model (until /cr-unlock); a parent id the router does not know is inherited too. Orchestrator on: the session is
     // the orchestrator, so a subagent that nothing sets is routed like any other.

@@ -33,9 +33,9 @@ test('Opus plans, Sonnet executes', () => {
   expect(guard({ ...BASE, turnTools: ['Read', 'Read', 'Read', 'Read', 'Read', 'Read'] })).toMatchObject({ model: 'sonnet' })
 })
 
-test('a subagent never runs on Opus unless it plans', () => {
+test('a subagent never runs on Opus, a planner included', () => {
   expect(guard({ ...BASE, isSub: true })).toMatchObject({ model: 'sonnet', effort: 'medium' })
-  expect(guard({ ...BASE, isSub: true, isPlan: true })).toMatchObject({ model: 'opus', effort: 'high' })
+  expect(guard({ ...BASE, isSub: true, isPlan: true })).toMatchObject({ model: 'sonnet', effort: 'medium' })
 })
 
 test('a big context downgrades, a huge one goes to low', () => {
@@ -89,6 +89,6 @@ test('a custom planner or architect subagent may use Opus; others may not', asyn
   expect(isPlanner('architect')).toBe(true)
   expect(isPlanner('implementer')).toBe(false)
   expect(isPlanner('planner-helper')).toBe(false)
-  expect(guard({ ...BASE, isSub: true, isPlan: true })).toMatchObject({ model: 'opus' })
+  expect(guard({ ...BASE, isSub: true, isPlan: true })).toMatchObject({ model: 'sonnet' })
   expect(guard({ ...BASE, isSub: true, isPlan: false })).toMatchObject({ model: 'sonnet' })
 })

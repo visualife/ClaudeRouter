@@ -75,10 +75,12 @@ test('each creative case is told apart: flagship, craft, bulk', () => {
 })
 
 test('the router sends each case to its tier', () => {
-  expect(pickRoute({ text: 'write a tagline', tools: [] })).toMatchObject({ model: 'opus', effort: 'medium' })
+  expect(pickRoute({ text: 'write a tagline', tools: [] })).toMatchObject({ model: 'sonnet', effort: 'high' })
+  expect(pickRoute({ text: 'write a tagline', tools: [], creative: 'sonnet' })).toMatchObject({ model: 'sonnet', effort: 'high' })
   expect(pickRoute({ text: 'write a tagline', tools: [], creative: 'opus' })).toMatchObject({ model: 'opus', effort: 'medium' })
   expect(pickRoute({ text: 'write a tagline', tools: [], creative: 'fable' })).toMatchObject({ model: 'fable', effort: 'high' })
-  expect(pickRoute({ text: 'rédige la fiche produit du baume', tools: [] })).toMatchObject({ model: 'opus', effort: 'medium' })
+  expect(pickRoute({ text: 'rédige la fiche produit du baume', tools: [] })).toMatchObject({ model: 'sonnet', effort: 'high' })
+  expect(pickRoute({ text: 'rédige la fiche produit du baume', tools: [], creative: 'opus' })).toMatchObject({ model: 'opus', effort: 'medium' })
   expect(pickRoute({ text: 'rédige la fiche produit du baume', tools: [], creative: 'fable' })).toMatchObject({ model: 'opus', effort: 'high' })
   expect(pickRoute({ text: 'meta descriptions for every page', tools: [] })).toMatchObject({ model: 'sonnet', effort: 'high' })
   // off: routed like any other prompt
@@ -94,7 +96,7 @@ test('the router sends each case to its tier', () => {
 
 test('the creative floor also sets a pick made by Jev', () => {
   const input = { text: 'three slogans for the brand', tools: [] }
-  expect(creativeFloor({ model: 'haiku', effort: 'low', conf: 0.7 }, input)).toMatchObject({ model: 'opus', effort: 'medium', conf: 0.9 })
+  expect(creativeFloor({ model: 'haiku', effort: 'low', conf: 0.7 }, input)).toMatchObject({ model: 'sonnet', effort: 'high', conf: 0.9 })
   expect(creativeFloor({ model: 'haiku', effort: 'low', conf: 0.7 }, input, 'opus')).toMatchObject({ model: 'opus', effort: 'medium', conf: 0.9 })
   expect(creativeFloor({ model: 'haiku', effort: 'low', conf: 0.7 }, input, 'fable')).toMatchObject({ model: 'fable', effort: 'high' })
   expect(copyFloor({ model: 'haiku', effort: 'low', conf: 0.7 }, { text: 'list the files', tools: [] })).toMatchObject({ model: 'haiku', effort: 'low' })
@@ -124,9 +126,10 @@ test('the guard keeps creative work strong, with its own effort ceiling', () => 
 })
 
 test('/cr-creative sets the flagship model and the creative ceiling', () => {
-  expect(DEFAULT_OPTIONS).toMatchObject({ creative: 'opus', creativeCap: 'xhigh' })
+  expect(DEFAULT_OPTIONS).toMatchObject({ creative: 'sonnet', creativeCap: 'xhigh' })
   // options saved by 0.4.2 get the creative defaults
-  expect(normalize({ engine: 'rules' })).toMatchObject({ creative: 'opus', creativeCap: 'xhigh' })
+  expect(normalize({ engine: 'rules' })).toMatchObject({ creative: 'sonnet', creativeCap: 'xhigh' })
+  expect(applyArgs('creative sonnet', DEFAULT_OPTIONS, 0).next?.creative).toBe('sonnet')
   expect(applyArgs('creative opus', DEFAULT_OPTIONS, 0).next?.creative).toBe('opus')
   expect(applyArgs('creative fable', DEFAULT_OPTIONS, 0).next?.creative).toBe('fable')
   // a saved choice is kept
@@ -135,17 +138,17 @@ test('/cr-creative sets the flagship model and the creative ceiling', () => {
   expect(applyArgs('creative cap high', DEFAULT_OPTIONS, 0).next?.creativeCap).toBe('high')
   expect(applyArgs('creative cap max', DEFAULT_OPTIONS, 0).next).toBe(null)
   expect(applyArgs('creative gpt', DEFAULT_OPTIONS, 0).next).toBe(null)
-  expect(describeOptions(DEFAULT_OPTIONS, 0)).toContain('creative: opus (cap xhigh)')
+  expect(describeOptions(DEFAULT_OPTIONS, 0)).toContain('creative: sonnet (cap xhigh)')
 })
 
-test('a flagship creative prompt with the default options routes to Opus', () => {
+test('a flagship creative prompt with the default options routes to Sonnet high', () => {
   const text = 'write a tagline for the new tea brand'
-  expect(pickRoute({ text, tools: [], creative: DEFAULT_OPTIONS.creative })).toMatchObject({ model: 'opus', effort: 'medium' })
-  expect(creativeFloor({ model: 'haiku', effort: 'low', conf: 0.7 }, { text, tools: [], creative: DEFAULT_OPTIONS.creative })).toMatchObject({ model: 'opus', effort: 'medium' })
+  expect(pickRoute({ text, tools: [], creative: DEFAULT_OPTIONS.creative })).toMatchObject({ model: 'sonnet', effort: 'high' })
+  expect(creativeFloor({ model: 'haiku', effort: 'low', conf: 0.7 }, { text, tools: [], creative: DEFAULT_OPTIONS.creative })).toMatchObject({ model: 'sonnet', effort: 'high' })
   // the opposite setting sends it to Fable, and craft copy never reaches Fable
   expect(pickRoute({ text, tools: [], creative: applyArgs('creative fable', DEFAULT_OPTIONS, 0).next?.creative })).toMatchObject({ model: 'fable', effort: 'high' })
-  expect(pickRoute({ text: 'rédige la fiche produit du baume', tools: [], creative: DEFAULT_OPTIONS.creative }).model).toBe('opus')
-  // craft copy runs on Opus medium by default, high when Fable is the creative model
-  expect(pickRoute({ text: 'rédige la fiche produit du baume', tools: [], creative: DEFAULT_OPTIONS.creative })).toMatchObject({ model: 'opus', effort: 'medium' })
+  expect(pickRoute({ text: 'rédige la fiche produit du baume', tools: [], creative: DEFAULT_OPTIONS.creative }).model).toBe('sonnet')
+  // craft copy runs on Sonnet high by default, Opus medium with /cr-creative opus, Opus high when Fable is the creative model
+  expect(pickRoute({ text: 'rédige la fiche produit du baume', tools: [], creative: DEFAULT_OPTIONS.creative })).toMatchObject({ model: 'sonnet', effort: 'high' })
   expect(pickRoute({ text: 'rédige la fiche produit du baume', tools: [], creative: 'fable' })).toMatchObject({ model: 'opus', effort: 'high' })
 })

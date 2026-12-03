@@ -31,14 +31,14 @@ export type Options = {
   band: 'full' | 'route' | 'off'
   // Flagship creative work (identity, naming, taglines, art direction, campaign concepts): Opus at xhigh, Fable at
   // high, or 'off' to route creative prompts like any other. Craft copy stays on Opus high, bulk on Sonnet high.
-  creative: 'opus' | 'fable' | 'off'
+  creative: 'sonnet' | 'opus' | 'fable' | 'off'
   // Highest effort creative work may run at. It replaces maxEffort for creative turns.
   creativeCap: Effort
   // on: the session is the orchestrator, manager only. Its model is left as chosen and never rerouted, a sub-agent that
   // nothing sets is routed instead of inheriting a locked parent's model, and the main thread's file and shell tools are
   // blocked (see managerBlock). hands: the same with the block lifted, for an emergency; the rules stay loaded. off: as before.
   orchestrator: 'on' | 'hands' | 'off'
-  // The main thread's model while the orchestrator is on or hands on: fable (the default; Opus while Fable is out of
+  // The main thread's model while the orchestrator is on or hands on: fable (the default; Sonnet while Fable is out of
   // usage), opus, or keep (the session's own model, as before). A pin or an "@model" prefix still wins.
   orchModel: 'fable' | 'opus' | 'keep'
   // Size in bytes of the orchestrator rules injected into the main session, or null when they are not loaded
@@ -50,7 +50,7 @@ export type Options = {
   // than ultraMax Workflow agents. off: neither. The mod never turns ultracode on and never approves a Workflow call.
   ultracode: 'off' | 'advise'
   ultraMax: number
-  // on: a rate-limit failure on Fable that looks like a usage cap sends Fable requests to Opus until the reset. off: never.
+  // on: a rate-limit failure on Fable that looks like a usage cap sends Fable requests to Sonnet until the reset. off: never.
   fableFallback: 'on' | 'off'
 }
 

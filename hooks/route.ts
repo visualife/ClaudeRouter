@@ -8,7 +8,7 @@ export function roleOf(subagentType: string, text: string): Agent['role'] {
   return 'builder'
 }
 
-// Built-in Plan, or a custom planner / architect agent (also as a plugin's "plugin:planner"): the only subagents that may use Opus
+// Built-in Plan, or a custom planner / architect agent (also as a plugin's "plugin:planner"): the only subagents that may plan (they run on Sonnet unless the person asks for Opus)
 export const isPlanner = (subagentType?: string) => !!subagentType && /(?:^|:)(?:plan|planner|architect)$/i.test(subagentType)
 
 // Local heuristics only: no model is called to decide. Counts keyword hits per tier,
@@ -18,7 +18,7 @@ export type RouteInput = {
   tools: readonly string[]
   subagentType?: string
   current?: Model | null
-  // Where flagship creative work goes (/cr-creative); opus when unset
+  // Where flagship creative work goes (/cr-creative); sonnet when unset
   creative?: CreativeMode
   // The route the previous main-thread turn ended on. A short prompt with no signal of its own ("yes go ahead",
   // "oui vas-y", "continue") carries on with it instead of being scored as a light request.
@@ -100,7 +100,7 @@ const BULK_ONLY = W(['meta (?:descriptions?|titles?)', 'alt[- ]?texts?', 'textes
 
 export type Creative = 'flagship' | 'craft' | 'bulk'
 // The model flagship creative work goes to. off: creative prompts are routed like any other.
-export type CreativeMode = 'opus' | 'fable' | 'off'
+export type CreativeMode = 'sonnet' | 'opus' | 'fable' | 'off'
 
 export function creativeOf(text: string): Creative | null {
   const bulk = BULK.test(text)
@@ -111,11 +111,12 @@ export function creativeOf(text: string): Creative | null {
 export const isCopy = (text: string): boolean => creativeOf(text) !== null
 
 // Creative work is set to its case's tier whoever picked (the rules or Jev). An Explore subagent only reads: left alone.
-export function creativeFloor(pick: RoutePick, input: RouteInput, mode: CreativeMode = input.creative ?? 'opus'): RoutePick {
+export function creativeFloor(pick: RoutePick, input: RouteInput, mode: CreativeMode = input.creative ?? 'sonnet'): RoutePick {
   const kind = mode === 'off' || input.subagentType === 'Explore' ? null : creativeOf(input.text)
   if (!kind) return pick
   const conf = Math.max(pick.conf, 0.9)
-  // Opus runs at medium by default; with Fable chosen the old efforts stay (Fable high, craft on Opus high)
+  // Sonnet high is the default; /cr-creative opus sends flagship and craft to Opus medium, /cr-creative fable to Fable high (craft on Opus high)
+  if (mode === 'sonnet') return { model: 'sonnet', effort: 'high', conf }
   const opusEffort: Effort = mode === 'fable' ? 'high' : 'medium'
   if (kind === 'flagship') return mode === 'fable' ? { model: 'fable', effort: 'high', conf } : { model: 'opus', effort: 'medium', conf }
   if (kind === 'craft') return { model: 'opus', effort: mode === 'fable' && pick.model === 'opus' && pick.effort === 'xhigh' ? 'xhigh' : opusEffort, conf }

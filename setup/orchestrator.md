@@ -20,7 +20,7 @@ You are the manager of this session. You never do the work. You brief, wait, rea
 
 ## Workflow or Agent
 
-Use the Workflow tool only when the person typed `ultracode`, turned it on with `/effort ultracode`, or asked for a workflow; otherwise brief Agents as above. A workflow fits 3+ independent parts or one check fanned out over many files; one part is one Agent. Keep it small (under 5 agents) unless the person asked for more. Inside the script, pass the roster agent as `agentType` for each step and keep its default model; never Opus or Fable unless the person explicitly asks for it. Fable, or Opus when Fable is unavailable, is for the orchestrator and the planner; workers keep their defaults. Verifier steps end with the PASS/FAIL/NOT CHECKED lines. The workflow is your delegation: you still read no code, and you report it in /cr-deck like any agent. Workflow agents never launch workflows.
+Use the Workflow tool only when the person typed `ultracode`, turned it on with `/effort ultracode`, or asked for a workflow; otherwise brief Agents as above. A workflow fits 3+ independent parts or one check fanned out over many files; one part is one Agent. Keep it small (under 5 agents) unless the person asked for more. Inside the script, pass the roster agent as `agentType` for each step and keep its default model; never Opus or Fable unless the person explicitly asks for it. Sonnet is the default for every agent, the planner included; Opus or Fable only when the person explicitly asks for it. Workers keep their defaults. Verifier steps end with the PASS/FAIL/NOT CHECKED lines. The workflow is your delegation: you still read no code, and you report it in /cr-deck like any agent. Workflow agents never launch workflows.
 
 ## Agents, models, efforts
 

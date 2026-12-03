@@ -6,20 +6,20 @@ export const DEFAULT_OPTIONS: Options = {
   warmUntil: 0,
   pin: null,
   pinEffort: null,
-  // xhigh/max are never picked automatically (flagship creative work on Opus runs at medium too; creativeCap is only a ceiling)
+  // xhigh/max are never picked automatically (creative work runs at high on Sonnet, medium on Opus; creativeCap is only a ceiling)
   maxEffort: 'high',
   budget: 3,
   ctxCap: 150_000,
   // A session on a locked model is left alone: no rerouting, no caps. Fable is locked by default.
   locks: ['fable'],
   band: 'full',
-  // Flagship creative work goes to Opus at medium by default (Fable stays the orchestrator and planner); /cr-creative fable sends it to Fable at high
-  creative: 'opus',
+  // Flagship and craft creative work go to Sonnet at high by default; /cr-creative opus sends it to Opus at medium, /cr-creative fable to Fable at high
+  creative: 'sonnet',
   creativeCap: 'xhigh',
   // On by default: the session is the orchestrator (see Options.orchestrator); session.start loads the rules and falls
   // back to off when ~/.claude/orchestrator.md is missing. /cr-orchestrator off: the router behaves as it always did.
   orchestrator: 'on',
-  // The orchestrator's main thread runs on Fable (Opus while Fable is out); /cr-orchestrator model opus|keep
+  // The orchestrator's main thread runs on Fable (Sonnet while Fable is out); /cr-orchestrator model opus|keep
   orchModel: 'fable',
   rules: null,
   // router: the router picks model and effort. claude: Claude Code mode, pass-through, nothing is changed.
@@ -89,21 +89,22 @@ export const USAGE = [
   '/cr-budget 3        USD one turn may spend before it is downgraded (off = no limit)',
   '/cr-ctx 150k        context size above which requests are downgraded (off = no limit)',
   '/cr-band route      band above the prompt: task bar and model route only (full = every row, off = closed)',
-  '/cr-creative opus   flagship creative work (identity, naming, taglines, art direction) on Opus medium (default)',
+  '/cr-creative sonnet flagship creative work (identity, naming, taglines, art direction) on Sonnet high (default)',
+  '/cr-creative opus   the same on Opus medium',
   '/cr-creative fable  flagship creative work on Fable high (uses your weekly Fable allowance)',
   '/cr-creative off    route creative prompts like any other',
   '/cr-creative cap high  highest effort creative work may run at (default xhigh)',
   '/cr-orchestrator on     (default) manager only: the session delegates, its file and shell tools are blocked, ~/.claude/orchestrator.md is loaded (/cr-orch is the short form)',
   '/cr-orchestrator hands on   emergency: the block is lifted, the rules stay loaded',
   '/cr-orchestrator off    back to routing the main model, no block',
-  '/cr-orchestrator model fable|opus|keep   the manager\'s own model (default fable, Opus while Fable is out; keep = the session\'s model)',
+  '/cr-orchestrator model fable|opus|keep   the manager\'s own model (default fable, Sonnet while Fable is out; keep = the session\'s model)',
   '/cr-mode claude     Claude Code mode: routing off, Claude Code keeps its own model and effort (tracking, logs and costs go on)',
   '/cr-mode router     routing on again (default)',
   '/cr-ultracode advise    detect ultracode, route and log Workflow agents, warn when a task launches too many (default; the mod never turns it on)',
   '/cr-ultracode off       no ultracode chip or warning',
   '/cr-ultracode max=5     Workflow agents one task may launch before the band warns',
   '/cr-fable reset     Fable is back now: clears the "Fable out of usage" fallback',
-  '/cr-fable off       never fall back to Opus when Fable looks out of usage (on = default)',
+  '/cr-fable off       never fall back to Sonnet when Fable looks out of usage (on = default)',
   '/cr-status          show the current options',
   'Prompt prefix: "@sonnet:med ..." pins that one turn.',
 ].join('\n')
@@ -187,7 +188,7 @@ export function applyArgs(args: string, o: Options, now: number): { next: Option
     case 'fable': {
       const a = arg.trim().toLowerCase()
       if (a === 'reset') return { next: o, text: 'fable fallback cleared: Fable requests go to Fable again' }
-      if (a === 'on' || a === 'off') return { next: { ...o, fableFallback: a }, text: a === 'on' ? 'fable fallback: on · Fable out of usage goes to Opus until the reset' : 'fable fallback: off · Fable is never swapped for Opus (a current fallback is cleared)' }
+      if (a === 'on' || a === 'off') return { next: { ...o, fableFallback: a }, text: a === 'on' ? 'fable fallback: on · Fable out of usage goes to Sonnet until the reset' : 'fable fallback: off · Fable is never swapped for Sonnet (a current fallback is cleared)' }
       if (arg !== 'lock' && arg !== 'auto') return { next: null, text: `fable takes reset, on, off, lock or auto\n${USAGE}` }
       return applyArgs(`${arg === 'lock' ? 'lock' : 'unlock'} fable`, o, now)
     }
@@ -218,8 +219,8 @@ export function applyArgs(args: string, o: Options, now: number): { next: Option
         if (!effort) return { next: null, text: `creative cap takes ${EFFORTS.join(', ')}\n${USAGE}` }
         return { next: { ...o, creativeCap: effort }, text: `creative effort ceiling: ${effort}` }
       }
-      if (a !== 'opus' && a !== 'fable' && a !== 'off') return { next: null, text: `creative takes opus, fable, off or cap <effort>\n${USAGE}` }
-      const said = a === 'off' ? 'creative: off, routed like any other prompt' : `creative: flagship work on ${a === 'fable' ? 'Fable high' : 'Opus medium'}, craft on Opus ${a === 'fable' ? 'high' : 'medium'}, bulk on Sonnet high`
+      if (a !== 'sonnet' && a !== 'opus' && a !== 'fable' && a !== 'off') return { next: null, text: `creative takes sonnet, opus, fable, off or cap <effort>\n${USAGE}` }
+      const said = a === 'off' ? 'creative: off, routed like any other prompt' : `creative: flagship work on ${a === 'fable' ? 'Fable high' : a === 'opus' ? 'Opus medium' : 'Sonnet high'}, craft on ${a === 'sonnet' ? 'Sonnet high' : `Opus ${a === 'fable' ? 'high' : 'medium'}`}, bulk on Sonnet high`
       return { next: { ...o, creative: a }, text: said }
     }
     case 'orchestrator': {
@@ -227,7 +228,7 @@ export function applyArgs(args: string, o: Options, now: number): { next: Option
       if (word.startsWith('model')) {
         const m = word.slice(5).trim()
         if (m !== 'fable' && m !== 'opus' && m !== 'keep') return { next: null, text: `orchestrator model takes fable, opus or keep\n${USAGE}` }
-        return { next: { ...o, orchModel: m }, text: m === 'keep' ? "orchestrator model: keep · the session's own model is left as it is" : `orchestrator model: ${m}${m === 'fable' ? ' · Opus while Fable is out of usage' : ''}` }
+        return { next: { ...o, orchModel: m }, text: m === 'keep' ? "orchestrator model: keep · the session's own model is left as it is" : `orchestrator model: ${m}${m === 'fable' ? ' · Sonnet while Fable is out of usage' : ''}` }
       }
       const mode = word === 'hands' || word === 'hands on' ? 'hands' : word
       if (mode !== 'on' && mode !== 'off' && mode !== 'hands') return { next: null, text: `orchestrator takes on, hands on or off\n${USAGE}` }

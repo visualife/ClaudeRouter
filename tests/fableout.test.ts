@@ -6,11 +6,11 @@ import { DEFAULT_OPTIONS, USAGE, applyArgs, describe } from '../hooks/options'
 import { isFableUnavailable } from '../hooks/register'
 import { fallbackLine } from '../hooks/sessionlog'
 
-// Fable out of usage: a rate-limit failure of a main-thread Fable request sends every Fable request to Opus until the reset.
+// Fable out of usage: a rate-limit failure of a main-thread Fable request sends every Fable request to Sonnet until the reset.
 
 const CMD = { origin: { kind: 'composer' as const }, presentation: { isFullscreen: false, columns: 80 } }
 const FABLE = 'claude-fable-5-2'
-const OPUS = 'claude-opus-5-5'
+const SONNET = 'claude-sonnet-5-5'
 const NOW = Date.UTC(2026, 10, 18, 9, 30)
 type Limit = { kind: string; percentUsed: number; resetsAt?: string }
 const usage = (rateLimits: Limit[]) => ({ startedAt: 0, context: { tokens: 1000, window: 1_000_000, percent: 0 }, rateLimits, cost: { usd: 0 } })
@@ -41,14 +41,14 @@ async function step($: Dollar, id: string, model: string) {
 const fail = ($: Dollar, error: string) => $.classic.StopFailure({ error, error_details: 'Fable usage limit reached, resets at 03:00' } as never)
 const start = ($: Dollar) => $.session.start({ cwd: 'C:/work/site', surface: 'desktop', isInteractive: true })
 
-test('a rate-limit failure of a Fable main request sends the next Fable request to Opus (fable lock)', async ($, on) => {
+test('a rate-limit failure of a Fable main request sends the next Fable request to Sonnet (fable lock)', async ($, on) => {
   const { sent } = world(on)
   await start($)
   await step($, 't1', FABLE)
   expect(sent[0]).toBe(`${FABLE}/high`)
   await fail($, 'rate_limit')
   await step($, 't2', FABLE)
-  expect(sent[1]).toBe(`${OPUS}/high`)
+  expect(sent[1]).toBe(`${SONNET}/high`)
 })
 
 test('it also applies in claude mode and in orchestrator mode', async ($, on) => {
@@ -58,11 +58,11 @@ test('it also applies in claude mode and in orchestrator mode', async ($, on) =>
   await step($, 't1', FABLE)
   await fail($, 'rate_limit')
   await step($, 't2', FABLE)
-  expect(sent[1]).toBe(`${OPUS}/high`)
+  expect(sent[1]).toBe(`${SONNET}/high`)
   await $.command.run({ command: 'cr-mode', args: 'router', ...CMD })
   await $.command.run({ command: 'cr-orchestrator', args: 'on', ...CMD })
   await step($, 't3', FABLE)
-  expect(sent[2]).toBe(`${OPUS}/high`)
+  expect(sent[2]).toBe(`${SONNET}/high`)
 })
 
 test('a non-usage error does not trigger it, and nor does a failure on another model', async ($, on) => {
@@ -85,13 +85,13 @@ test('after the reset time of an exhausted window Fable returns', async ($, on) 
   await fail($, 'rate_limit')
   await wait(clock, 19)
   await step($, 't2', FABLE)
-  expect(sent[1]).toBe(`${OPUS}/high`)
+  expect(sent[1]).toBe(`${SONNET}/high`)
   await wait(clock, 2)
   await step($, 't3', FABLE)
   expect(sent[2]).toBe(`${FABLE}/high`)
 })
 
-test('with no reset time known Opus holds for an hour', { timeoutMs: 60_000 }, async ($, on) => {
+test('with no reset time known Sonnet holds for an hour', { timeoutMs: 60_000 }, async ($, on) => {
   const { sent, clock } = world(on)
   await start($)
   await $.command.run({ command: 'cr-warm', args: 'off', ...CMD })
@@ -99,15 +99,15 @@ test('with no reset time known Opus holds for an hour', { timeoutMs: 60_000 }, a
   await fail($, 'rate_limit')
   await wait(clock, 50)
   await step($, 't2', FABLE)
-  expect(sent[1]).toBe(`${OPUS}/high`)
+  expect(sent[1]).toBe(`${SONNET}/high`)
   await wait(clock, 20)
   await step($, 't3', FABLE)
   expect(sent[2]).toBe(`${FABLE}/high`)
 })
 
 test('the fallback log line carries a reason code, never the error text', () => {
-  const line = fallbackLine(1, { from: FABLE, to: OPUS, until: 5, reason: 'rate_limit' })
-  expect(line).toEqual({ t: 'fallback', at: 1, from: FABLE, to: OPUS, until: 5, reason: 'rate_limit' })
+  const line = fallbackLine(1, { from: FABLE, to: SONNET, until: 5, reason: 'rate_limit' })
+  expect(line).toEqual({ t: 'fallback', at: 1, from: FABLE, to: SONNET, until: 5, reason: 'rate_limit' })
 })
 
 // ── Escape hatch, false positives, pin warning, probe ───────────────────────────────────────────────────────
@@ -140,7 +140,7 @@ test('/cr-fable reset ends the fallback now; the band warning goes too', async (
   await step($, 't1', FABLE)
   await fail($, 'rate_limit')
   await step($, 't2', FABLE)
-  expect(sent[1]).toBe(`${OPUS}/high`)
+  expect(sent[1]).toBe(`${SONNET}/high`)
   const text = (await run($, 'cr-fable', 'reset') as { text?: string }).text ?? ''
   expect(text).toContain('cleared')
   await step($, 't3', FABLE)
@@ -166,7 +166,7 @@ test('/cr-fable off stops the fallback and clears a running one; on brings it ba
   await run($, 'cr-fable', 'on')
   await fail($, 'rate_limit')
   await step($, 't4', FABLE)
-  expect(sent[3]).toBe(`${OPUS}/high`)
+  expect(sent[3]).toBe(`${SONNET}/high`)
 })
 
 test('applyArgs: fable on/off set the option, reset leaves it, a bad word says usage', () => {
@@ -179,7 +179,7 @@ test('applyArgs: fable on/off set the option, reset leaves it, a bad word says u
   expect(describe(DEFAULT_OPTIONS, 0)).toContain('fable fallback: on')
 })
 
-test('a plain 429 triggers nothing; a second within 10 minutes holds Opus for 15', async ($, on) => {
+test('a plain 429 triggers nothing; a second within 10 minutes holds Sonnet for 15', async ($, on) => {
   const { sent, clock } = world(on)
   await start($)
   await $.command.run({ command: 'cr-warm', args: 'off', ...CMD })
@@ -190,10 +190,10 @@ test('a plain 429 triggers nothing; a second within 10 minutes holds Opus for 15
   await wait(clock, 5)
   await failWith($)
   await step($, 't3', FABLE)
-  expect(sent[2]).toBe(`${OPUS}/high`)
+  expect(sent[2]).toBe(`${SONNET}/high`)
   await wait(clock, 14)
   await step($, 't4', FABLE)
-  expect(sent[3]).toBe(`${OPUS}/high`)
+  expect(sent[3]).toBe(`${SONNET}/high`)
   await wait(clock, 2)
   await step($, 't5', FABLE)
   expect(sent[4]).toBe(`${FABLE}/high`)
@@ -217,7 +217,7 @@ test('a window at 100% triggers on the first failure, with no details; "overload
   await step($, 't1', FABLE)
   await failWith($)
   await step($, 't2', FABLE)
-  expect(sent[1]).toBe(`${OPUS}/high`)
+  expect(sent[1]).toBe(`${SONNET}/high`)
 })
 
 test('usage, limit or quota in the details trigger it; overloaded or try again do not', async ($, on) => {
@@ -230,7 +230,7 @@ test('usage, limit or quota in the details trigger it; overloaded or try again d
   await run($, 'cr-fable', 'reset')
   await failWith($, 'You have hit your quota')
   await step($, 't3', FABLE)
-  expect(sent[2]).toBe(`${OPUS}/high`)
+  expect(sent[2]).toBe(`${SONNET}/high`)
 })
 
 test('a fallback that overrides a pin or the lock says so in the band', async ($, on) => {
@@ -242,12 +242,12 @@ test('a fallback that overrides a pin or the lock says so in the band', async ($
   await fail($, 'rate_limit')
   await step($, 't2', FABLE)
   const strip = await $.ui.mount({ plugin: 'agent-ClaudeRouter', surface: 'desktop', component: 'AbovePrompt', props: BAND })
-  expect(await strip.find({ text: /Fable out of usage · Opus until \d\d:\d\d · pin paused/ })).toBeDefined()
+  expect(await strip.find({ text: /Fable out of usage · Sonnet until \d\d:\d\d · pin paused/ })).toBeDefined()
   await strip.unmount()
   await run($, 'cr-pin', 'auto')
   await step($, 't3', FABLE)
   const lock = await $.ui.mount({ plugin: 'agent-ClaudeRouter', surface: 'desktop', component: 'AbovePrompt', props: BAND })
-  expect(await lock.find({ text: /Opus until \d\d:\d\d · lock paused/ })).toBeDefined()
+  expect(await lock.find({ text: /Sonnet until \d\d:\d\d · lock paused/ })).toBeDefined()
   await lock.unmount()
 })
 
@@ -322,9 +322,9 @@ test('the Claude Code wording triggers the fallback, and the band says unavailab
   await step($, 't1', FABLE)
   await failModel($, 'server_error', MUST[0]![1])
   await step($, 't2', FABLE)
-  expect(sent[1]).toBe(`${OPUS}/high`)
+  expect(sent[1]).toBe(`${SONNET}/high`)
   const strip = await $.ui.mount({ plugin: 'agent-ClaudeRouter', surface: 'desktop', component: 'AbovePrompt', props: BAND })
-  expect(await strip.find({ text: /Fable unavailable · Opus until \d\d:\d\d/ })).toBeDefined()
+  expect(await strip.find({ text: /Fable unavailable · Sonnet until \d\d:\d\d/ })).toBeDefined()
   expect(await strip.find({ text: /Fable out of usage/ })).toBeUndefined()
   await strip.unmount()
 })
@@ -347,34 +347,34 @@ test('an unavailable error does not replace an existing rate-limit hold', async 
   await failModel($, 'overloaded')
   await wait(clock, 19)
   await step($, 't2', FABLE)
-  expect(sent[1]).toBe(`${OPUS}/high`)
+  expect(sent[1]).toBe(`${SONNET}/high`)
   await wait(clock, 2)
   await step($, 't3', FABLE)
   expect(sent[2]).toBe(`${FABLE}/high`)
 })
 
-test('a model-unavailable failure of a Fable main request gives Opus on the orchestrator turn and on a Fable pick', async ($, on) => {
+test('a model-unavailable failure of a Fable main request gives Sonnet on the orchestrator turn and on a Fable pick', async ($, on) => {
   const { sent } = world(on)
   await start($)
   await step($, 't1', FABLE)
   await failModel($, 'not_found', 'model: claude-fable-5-2 not found')
   await step($, 't2', FABLE)
-  expect(sent[1]).toBe(`${OPUS}/high`)
+  expect(sent[1]).toBe(`${SONNET}/high`)
   await run($, 'cr-orchestrator', 'on')
   await step($, 't3', FABLE)
-  expect(sent[2]).toBe(`${OPUS}/high`)
+  expect(sent[2]).toBe(`${SONNET}/high`)
   await run($, 'cr-pin', 'fable')
   await step($, 't4', FABLE)
-  expect(sent[3]).toBe(`${OPUS}/high`)
+  expect(sent[3]).toBe(`${SONNET}/high`)
 })
 
-test('overloaded on a Fable main request falls back to Opus', async ($, on) => {
+test('overloaded on a Fable main request falls back to Sonnet', async ($, on) => {
   const { sent } = world(on)
   await start($)
   await step($, 't1', FABLE)
   await failModel($, 'overloaded')
   await step($, 't2', FABLE)
-  expect(sent[1]).toBe(`${OPUS}/high`)
+  expect(sent[1]).toBe(`${SONNET}/high`)
 })
 
 test('a network error, a timeout, or a failure on a Sonnet request or a sub-agent does not trigger it', async ($, on) => {
@@ -409,7 +409,7 @@ test('/cr-fable reset clears a model-unavailable fallback', async ($, on) => {
   await step($, 't1', FABLE)
   await failModel($, 'overloaded')
   await step($, 't2', FABLE)
-  expect(sent[1]).toBe(`${OPUS}/high`)
+  expect(sent[1]).toBe(`${SONNET}/high`)
   await run($, 'cr-fable', 'reset')
   await step($, 't3', FABLE)
   expect(sent[2]).toBe(`${FABLE}/high`)
