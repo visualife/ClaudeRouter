@@ -2,8 +2,8 @@
 name: art-copy
 description: Use for art direction, French copy, block templates and visual finishes: anything where taste and voice decide the result. Not for plumbing, tests or data work.
 tools: Read, Write, Edit
-model: opus
-effort: medium
+model: sonnet
+effort: high
 maxTurns: 20
 ---
 
