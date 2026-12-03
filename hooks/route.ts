@@ -18,7 +18,7 @@ export type RouteInput = {
   tools: readonly string[]
   subagentType?: string
   current?: Model | null
-  // Where flagship creative work goes (/cr-creative); fable when unset
+  // Where flagship creative work goes (/cr-creative); opus when unset
   creative?: CreativeMode
   // The route the previous main-thread turn ended on. A short prompt with no signal of its own ("yes go ahead",
   // "oui vas-y", "continue") carries on with it instead of being scored as a light request.
@@ -111,12 +111,14 @@ export function creativeOf(text: string): Creative | null {
 export const isCopy = (text: string): boolean => creativeOf(text) !== null
 
 // Creative work is set to its case's tier whoever picked (the rules or Jev). An Explore subagent only reads: left alone.
-export function creativeFloor(pick: RoutePick, input: RouteInput, mode: CreativeMode = input.creative ?? 'fable'): RoutePick {
+export function creativeFloor(pick: RoutePick, input: RouteInput, mode: CreativeMode = input.creative ?? 'opus'): RoutePick {
   const kind = mode === 'off' || input.subagentType === 'Explore' ? null : creativeOf(input.text)
   if (!kind) return pick
   const conf = Math.max(pick.conf, 0.9)
-  if (kind === 'flagship') return mode === 'fable' ? { model: 'fable', effort: 'high', conf } : { model: 'opus', effort: 'xhigh', conf }
-  if (kind === 'craft') return { model: 'opus', effort: pick.model === 'opus' && pick.effort === 'xhigh' ? 'xhigh' : 'high', conf }
+  // Opus runs at medium by default; with Fable chosen the old efforts stay (Fable high, craft on Opus high)
+  const opusEffort: Effort = mode === 'fable' ? 'high' : 'medium'
+  if (kind === 'flagship') return mode === 'fable' ? { model: 'fable', effort: 'high', conf } : { model: 'opus', effort: 'medium', conf }
+  if (kind === 'craft') return { model: 'opus', effort: mode === 'fable' && pick.model === 'opus' && pick.effort === 'xhigh' ? 'xhigh' : opusEffort, conf }
   return { model: 'sonnet', effort: 'high', conf }
 }
 // Kept from 0.4: the copy floor is the creative floor

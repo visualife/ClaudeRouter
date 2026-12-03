@@ -1,0 +1,20 @@
+{
+  "model": "sonnet",
+  "env": {
+    "CLAUDE_CODE_SUBAGENT_MODEL": "sonnet",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "400000"
+  },
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python <USER_HOME>/.claude/hooks/jev_rules.py",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

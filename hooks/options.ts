@@ -6,15 +6,15 @@ export const DEFAULT_OPTIONS: Options = {
   warmUntil: 0,
   pin: null,
   pinEffort: null,
-  // xhigh/max are never picked automatically
+  // xhigh/max are never picked automatically (flagship creative work on Opus runs at medium too; creativeCap is only a ceiling)
   maxEffort: 'high',
   budget: 3,
   ctxCap: 150_000,
   // A session on a locked model is left alone: no rerouting, no caps. Fable is locked by default.
   locks: ['fable'],
   band: 'full',
-  // Flagship creative work goes to Fable at high by default; /cr-creative opus sends it to Opus at xhigh instead
-  creative: 'fable',
+  // Flagship creative work goes to Opus at medium by default (Fable stays the orchestrator and planner); /cr-creative fable sends it to Fable at high
+  creative: 'opus',
   creativeCap: 'xhigh',
   // On by default: the session is the orchestrator (see Options.orchestrator); session.start loads the rules and falls
   // back to off when ~/.claude/orchestrator.md is missing. /cr-orchestrator off: the router behaves as it always did.
@@ -89,8 +89,8 @@ export const USAGE = [
   '/cr-budget 3        USD one turn may spend before it is downgraded (off = no limit)',
   '/cr-ctx 150k        context size above which requests are downgraded (off = no limit)',
   '/cr-band route      band above the prompt: task bar and model route only (full = every row, off = closed)',
-  '/cr-creative opus   flagship creative work (identity, naming, taglines, art direction) on Opus xhigh',
-  '/cr-creative fable  flagship creative work on Fable high (default; uses your weekly Fable allowance)',
+  '/cr-creative opus   flagship creative work (identity, naming, taglines, art direction) on Opus medium (default)',
+  '/cr-creative fable  flagship creative work on Fable high (uses your weekly Fable allowance)',
   '/cr-creative off    route creative prompts like any other',
   '/cr-creative cap high  highest effort creative work may run at (default xhigh)',
   '/cr-orchestrator on     (default) manager only: the session delegates, its file and shell tools are blocked, ~/.claude/orchestrator.md is loaded (/cr-orch is the short form)',
@@ -219,7 +219,7 @@ export function applyArgs(args: string, o: Options, now: number): { next: Option
         return { next: { ...o, creativeCap: effort }, text: `creative effort ceiling: ${effort}` }
       }
       if (a !== 'opus' && a !== 'fable' && a !== 'off') return { next: null, text: `creative takes opus, fable, off or cap <effort>\n${USAGE}` }
-      const said = a === 'off' ? 'creative: off, routed like any other prompt' : `creative: flagship work on ${a === 'fable' ? 'Fable high' : 'Opus xhigh'}, craft on Opus high, bulk on Sonnet high`
+      const said = a === 'off' ? 'creative: off, routed like any other prompt' : `creative: flagship work on ${a === 'fable' ? 'Fable high' : 'Opus medium'}, craft on Opus ${a === 'fable' ? 'high' : 'medium'}, bulk on Sonnet high`
       return { next: { ...o, creative: a }, text: said }
     }
     case 'orchestrator': {

@@ -7,7 +7,7 @@ A Claude Code mod that picks the **model and effort for each request**, and keep
 ## What it does
 
 - **Routes every request** to `haiku`, `sonnet` or `opus`, with a reasoning effort from `low` to `xhigh` and a confidence score. Routing is local keyword, length and tool heuristics: no model is called to decide (Jev, below, is the optional exception). A hysteresis margin stops it flip-flopping between tiers. `max` is never picked: it appears only when an agent file or an Agent call sets it.
-- **Fable is picked by the rules for flagship creative work only.** Flagship creative work (brand identity, naming, taglines, art direction, campaign concepts) goes to Fable `high` by default; `/cr-creative opus` sends it to Opus `xhigh` instead. Nothing else is routed to Fable; you can still choose it yourself (`/cr-pin fable`, a `@fable` prefix). A session on a locked model, Fable by default, is passed through untouched: the router keeps the model and effort it arrived with (see **Model locks**).
+- **Fable is the orchestrator and planner model; the rules no longer send work to it by default.** Flagship creative work (brand identity, naming, taglines, art direction, campaign concepts) goes to Opus `xhigh` by default; `/cr-creative fable` sends it to Fable `high` instead. Nothing else is routed to Fable; you can still choose it yourself (`/cr-pin fable`, a `@fable` prefix). A session on a locked model, Fable by default, is passed through untouched: the router keeps the model and effort it arrived with (see **Model locks**).
 - **Live band above the prompt**: the route with the current model shown as a `[sonnet]` chip, plain grey text, then the running and finished agents, skills used, MCP calls, plugins seen, context, 5h / 7d usage and the keep-warm clock. `/cr-band route` shrinks it to the task bar and the route.
 - **`/cr` pane**: cards for cost, tokens, time, Deck cost, skills, MCP, plugins, context, usage and keep-warm, then the running and finished rows. Each sub-agent row shows its type and task, `model · effort · state`, who set them (`set by`), its tokens in, cached and out, and its cost. Each row bar is the share of its prompt's tokens spent by sub-agents (a prompt row) or the agent's share of its prompt (an agent row), capped at 20 columns.
 - **Jev as the router (optional)**: let [Jev](https://typesafe.ai) (TypeSafe System One) pick the tier instead of the keyword rules. Falls back to the rules on any error or timeout.
@@ -86,13 +86,13 @@ Copywriting, art direction and brand work are judged on taste and voice, not spe
 
 | Case | Examples (EN / FR) | Model / effort |
 |---|---|---|
-| **Flagship**: work a brand lives with | brand identity, naming, tagline, slogan, manifesto, value proposition, art direction / direction artistique, creative brief, moodboard, key visual, campaign concept, logo concept, color palette, font pairing, video script, storyboard, design critique | **Opus `xhigh`**, or **Fable `high`** with `/cr-creative fable` |
-| **Craft**: everyday copy and visual briefs | landing page, product description / fiche produit, newsletter, subject lines, captions, social posts, blog post, press release, image prompts (Midjourney, Magnific, Flux), photo brief, poster, flyer | **Opus `high`** |
+| **Flagship**: work a brand lives with | brand identity, naming, tagline, slogan, manifesto, value proposition, art direction / direction artistique, creative brief, moodboard, key visual, campaign concept, logo concept, color palette, font pairing, video script, storyboard, design critique | **Opus `medium`** (default), or **Fable `high`** with `/cr-creative fable` |
+| **Craft**: everyday copy and visual briefs | landing page, product description / fiche produit, newsletter, subject lines, captions, social posts, blog post, press release, image prompts (Midjourney, Magnific, Flux), photo brief, poster, flyer | **Opus `medium`** (`high` with `/cr-creative fable`) |
 | **Bulk**: volume or adaptation | a whole catalogue or CSV of product sheets, translations / traductions, meta descriptions, alt text, SEO titles | **Sonnet `high`** |
 
 - Volume turns craft into bulk. It turns flagship into craft, not bulk: a translated manifesto still needs care.
-- Creative turns use `creativeCap` (default `xhigh`) as their ceiling instead of `cap`. `/cr-creative cap high` lowers it.
-- Fable is the default for flagship work: it goes to Fable 5.2 at `high` (Anthropic's recommended default for it); `/cr-creative opus` sends it to Opus `xhigh` instead. Craft and bulk stay where they are. Each flagship turn then draws on your weekly Fable allowance. A session the router moved to Fable is not frozen there by the Fable lock: the lock only holds a model *you* chose.
+- Creative turns use `creativeCap` (default `xhigh`, only a ceiling now that Opus creative work runs at `medium`) as their ceiling instead of `cap`. `/cr-creative cap high` lowers it.
+- Opus is the default for flagship work: it goes to Opus at `medium`; `/cr-creative fable` sends it to Fable 5.2 at `high` (Anthropic's recommended default for it) instead. Craft and bulk stay where they are. With Fable chosen, each flagship turn draws on your weekly Fable allowance. A session the router moved to Fable is not frozen there by the Fable lock: the lock only holds a model *you* chose.
 - `/cr-creative off` routes creative prompts like any other.
 - Bare "copy", "design", "script", "naming" and "positionnement" are not creative signals on purpose: "copy the file", "naming conventions", "a bash script" and CSS positioning stay code.
 - When the guard kept the model for a creative turn, the band's second line shows `guard flagship: strong` (or `craft`, `bulk`). The keyword that made the turn creative (`kw:creative`, `kw:copy`) is no longer echoed on the band.
@@ -124,8 +124,8 @@ The full dashboard is the `/cr` pane: cost, tokens and time, skills, MCP, plugin
 |---|---|---|---|
 | `haiku` | `claude-haiku-5-5` | yes | Light reads, searches, subagents of type Explore. |
 | `sonnet` | `claude-sonnet-5-5` | yes | Default for building and executing. |
-| `opus` | `claude-opus-5-5` | yes | Planning, craft copy (`high`) and, with `creative opus`, flagship creative work (`xhigh`). |
-| `fable` | `claude-fable-5-2` | flagship creative work (default) | Locked by default. A session already on Fable 5.1 or 5 keeps its own id; `claude-fable-5-2` is only used when you pin or switch into Fable. |
+| `opus` | `claude-opus-5-5` | yes | Planning, craft copy and flagship creative work (both `medium` by default; `high` for craft when `creative fable` is set). |
+| `fable` | `claude-fable-5-2` | orchestrator and planner; flagship creative work with `/cr-creative fable` | Locked by default. A session already on Fable 5.1 or 5 keeps its own id; `claude-fable-5-2` is only used when you pin or switch into Fable. |
 
 **Fable and your plan** (per [Anthropic's help page](https://support.claude.com/en/articles/15424964-claude-fable-models-on-your-plan), checked 2026-11-09): Fable 5, 5.1 and 5.2 are on all paid plans. Max, Ultra and premium Team/Enterprise seats include Fable in the plan, up to 50% of the weekly limit; Pro and standard seats run Fable on usage credits. The page gives no end date for the plan inclusion; the one dated promotion (Fable 5 only) ended 2026-07-19. Claude Code minimums: Fable 5.2 needs 2.1.321, 5.1 needs 2.1.255. That is why Fable stays locked and is never picked automatically: it eats the weekly limit faster than the other models.
 
@@ -165,6 +165,8 @@ Install at user scope so the CLI and the desktop Code tab share it. Chat and Cow
 
 3. Reload plugins (`/reload-plugins`) or restart Claude Code. The band appears above the prompt.
 
+For Orchestrator mode on a second PC you also need the roster agents, rules and settings: see [setup/INSTALL.md](setup/INSTALL.md).
+
 ## Usage
 
 - **Band**: shows automatically. It updates on every prompt with the picked model, effort and confidence, and tells you when it switched model.
@@ -187,7 +189,7 @@ Set them from the prompt; they persist across reloads.
 | `/cr-budget <usd\|off>` | Per-turn spend limit. |
 | `/cr-ctx <150k\|off>` | Context size limit. |
 | `/cr-band <full\|route\|off>` | Band above the prompt: every row, only the task bar and the model route, or closed. The band also has a close control (✕ in the terminal, the native close mark on the desktop) that sets `off`; `band full` brings it back. The pane is separate and stays open. |
-| `/cr-creative <opus\|fable\|off>` | Where flagship creative work goes: Fable `high` (default), Opus `xhigh`, or no creative routing. |
+| `/cr-creative <opus\|fable\|off>` | Where flagship creative work goes: Opus `medium` (default), Fable `high`, or no creative routing. |
 | `/cr-creative cap <effort>` | Highest effort creative work may run at (default `xhigh`). |
 | `/cr-orchestrator <on\|off>` (short: `/cr-orch`) | Orchestrator mode: the session model is never rerouted, sub-agents keep the model and effort their file or call set. On by default. |
 | `/cr-orchestrator hands on` | Lifts the manager guard (emergency), keeps the rules loaded, band shows amber. |
@@ -227,7 +229,7 @@ git -C ClaudeRouter pull
 
 Routing lives in `hooks/route.ts`: edit the `HEAVY`, `HEAVY_WEAK`, `MID` and `LIGHT` keyword lists (and their `_FR` twins), or `HYSTERESIS`, to change how eagerly it moves between tiers.
 
-When a main-thread Fable request fails on a rate limit that looks like a usage cap (a rate-limit window at 100%, or error details that mention usage, limit or quota), every Fable request (main thread and sub-agents, router or Claude Code mode, lock or not) goes out as Opus with the same effort until the reset time (an hour when none is known), then Fable returns; the band shows `Fable out of usage · Opus until HH:MM` (with `· pin paused` or `· lock paused` when it overrides one) and the log gets a `fallback` line. A plain rate-limit failure triggers nothing the first time; a second one within 10 minutes holds Opus for 15 minutes. The engine's failure signal is not yet confirmed: `probe` log lines (error code, whether details exist and their length, thread, model family, rate-limit windows; never any text) will confirm it. `/cr-fable reset` ends the fallback now, `/cr-fable off` turns it off (`on` brings it back).
+When a main-thread Fable request fails on a rate limit that looks like a usage cap (a rate-limit window at 100%, or error details that mention usage, limit or quota), every Fable request (main thread and sub-agents, router or Claude Code mode, lock or not) goes out as Opus with the same effort until the reset time (an hour when none is known), then Fable returns; the band shows `Fable out of usage · Opus until HH:MM` (with `· pin paused` or `· lock paused` when it overrides one) and the log gets a `fallback` line. Fable also counts as out, for an hour (the band says `Fable unavailable · Opus until HH:MM`), when a main-thread Fable request fails because the model itself cannot be used: overloaded, model not found or unknown, not available or not enabled on the account or plan, or a permission or access error on the model. Network errors, timeouts, sub-agent failures and failures on other models never trigger it. A plain rate-limit failure triggers nothing the first time; a second one within 10 minutes holds Opus for 15 minutes. The engine's failure signal is not yet confirmed: `probe` log lines (error code, whether details exist and their length, thread, model family, rate-limit windows; never any text) will confirm it. `/cr-fable reset` ends the fallback now, `/cr-fable off` turns it off (`on` brings it back).
 
 ## Layout
 

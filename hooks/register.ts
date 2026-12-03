@@ -81,7 +81,7 @@ const warmEvent = (at: number, n: number, event: string, facts: Record<string, s
 const errorClass = (err: unknown): string => (err instanceof Error ? err.name : typeof err).replace(/[^\w.-]/g, '').slice(0, 40) || 'unknown'
 // Fable is out of usage: until this time (ms) every Fable request is sent as Opus. The model id the main thread last sent
 // says which model a rate-limit failure belongs to.
-let fableOut: { until: number; clock: string; note: string } | null = null
+let fableOut: { until: number; clock: string; note: string; prefix: string } | null = null
 let lastMainModel = ''
 const FABLE_OUT_DEFAULT_MS = 60 * 60 * 1000
 // Two rate-limit failures on Fable within 10 minutes, with no sign of a usage cap, hold Opus for 15 minutes
@@ -91,8 +91,26 @@ const PROBE_EVERY_MS = 10 * 60 * 1000
 let lastFableLimitAt: number | null = null
 let lastProbeAt: number | null = null
 const FABLE_OUT_WARNING = 'Fable out of usage · Opus until '
+const FABLE_UNAVAILABLE_WARNING = 'Fable unavailable · Opus until '
+const isFableWarning = (w: string): boolean => w.startsWith(FABLE_OUT_WARNING) || w.startsWith(FABLE_UNAVAILABLE_WARNING)
 // The error details are read for words only, never kept: "usage", "limit" or "quota" without "overloaded" or "try again"
 const looksLikeUsageCap = (details: unknown): boolean => typeof details === 'string' && /usage|limit|quota/i.test(details) && !/overloaded|try again/i.test(details)
+// The model itself cannot be used (not the usage cap, which the rate_limit path handles): overloaded, model not found, unknown
+// or not available on the plan, or a permission or access error on the model. Error code and details are read for words only.
+// Network errors, timeouts and plain server errors are not matched. A rate_limit is never matched here.
+const UNAVAILABLE_CODE = /^(overloaded(_error)?|model_not_found|model_unavailable|model_not_available)$/i
+const UNAVAILABLE_ERROR_KIND = /^(not_found(_error)?|permission(_error|_denied)?|forbidden|access_denied|invalid_model|invalid_request(_error)?|unknown)$/i
+// "model" only as a whole word, never in "models", "model.ts" or a path: paths and file names are blanked out first
+const FILE_PATH = /(?:[\w.-]*[\\/])+[\w.-]*|\b[\w-]+\.(?:json|ts|tsx|js|jsx|md|txt|ya?ml|toml|py|log)\b/gi
+const UNAVAILABLE_TEXT = /\boverloaded\b|\bmodel\b[^.]{0,60}\b(not found|does not exist|doesn't exist|unknown|not available|unavailable|not enabled|no access)\b|\b(unknown|unavailable) model\b|(do(es)? not|don't) have access to[^.]{0,40}\bmodel\b|issue with the selected model|may not exist|may not have access/i
+const UNAVAILABLE_KIND_TEXT = /fable|\bmodel\s*:\s*[\w.-]+/i
+export function isFableUnavailable(error: unknown, details: unknown): boolean {
+  if (typeof error !== 'string' || error === 'rate_limit') return false
+  if (UNAVAILABLE_CODE.test(error)) return true
+  const text = (typeof details === 'string' ? details : '').replace(FILE_PATH, ' ')
+  if (UNAVAILABLE_TEXT.test(text)) return true
+  return UNAVAILABLE_ERROR_KIND.test(error) && UNAVAILABLE_KIND_TEXT.test(text)
+}
 const detailsLength = (details: unknown): number | null => (typeof details === 'string' ? details.length : null)
 // The route the main thread last ran on, and the one the previous turn ended on. A short prompt with no signal of
 // its own ("yes go ahead") carries on with the latter. Null after a locked (passed-through) request.
@@ -393,7 +411,7 @@ async function runOption($: EngineInterface, sub: string, args: string): Promise
   if (sub === 'fable' && ['reset', 'off'].includes(args.trim().toLowerCase())) {
     fableOut = null
     lastFableLimitAt = null
-    await update($, warnings, list => list.filter(w => !w.startsWith(FABLE_OUT_WARNING)))
+    await update($, warnings, list => list.filter(w => !isFableWarning(w)))
   }
   return { text }
 }
@@ -798,11 +816,20 @@ export const register: Register = on => {
       if (until !== null) {
         const at = new Date(until)
         const clock = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
-        fableOut = { until, clock, note: '' }
+        fableOut = { until, clock, note: '', prefix: FABLE_OUT_WARNING }
         lastFableLimitAt = null
-        await update($, warnings, list => [...list.filter(w => !w.startsWith(FABLE_OUT_WARNING)), `${FABLE_OUT_WARNING}${clock}`])
+        await update($, warnings, list => [...list.filter(w => !isFableWarning(w)), `${FABLE_OUT_WARNING}${clock}`])
         await emit($, fallbackLine(now, { from: MODEL_IDS.fable, to: MODEL_IDS.opus, until, reason: 'rate_limit' }))
       }
+    }
+    // The model itself is unavailable (not found, not on the plan, access denied, overloaded): the same hold as a usage cap
+    if (enabled && !e.agent_id && familyOf(lastMainModel) === 'fable' && !fableOut && isFableUnavailable(e.error, details)) {
+      const until = now + FABLE_OUT_DEFAULT_MS
+      const at = new Date(until)
+      const clock = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+      fableOut = { until, clock, note: '', prefix: FABLE_UNAVAILABLE_WARNING }
+      await update($, warnings, list => [...list.filter(w => !isFableWarning(w)), `${FABLE_UNAVAILABLE_WARNING}${clock}`])
+      await emit($, fallbackLine(now, { from: MODEL_IDS.fable, to: MODEL_IDS.opus, until, reason: 'unavailable' }))
     }
     return next(e)
   }).catch(($, e, next) => next(e))
@@ -812,7 +839,7 @@ export const register: Register = on => {
     // This beats the Fable lock and claude mode, for the main thread and for sub-agents alike.
     if (fableOut && (await $.clock.now()) >= fableOut.until) {
       fableOut = null
-      await update($, warnings, list => list.filter(w => !w.startsWith(FABLE_OUT_WARNING)))
+      await update($, warnings, list => list.filter(w => !isFableWarning(w)))
     }
     const swapped = fableOut !== null && familyOf(request.model) === 'fable'
     const e = swapped ? { ...request, model: MODEL_IDS.opus } : request
@@ -826,8 +853,8 @@ export const register: Register = on => {
       const note = turnPin?.model === 'fable' || opts.pin === 'fable' ? ' · pin paused' : opts.locks.includes('fable') ? ' · lock paused' : ''
       if (note !== fableOut.note) {
         fableOut.note = note
-        const text = `${FABLE_OUT_WARNING}${fableOut.clock}${note}`
-        await update($, warnings, list => [...list.filter(w => !w.startsWith(FABLE_OUT_WARNING)), text])
+        const text = `${fableOut.prefix}${fableOut.clock}${note}`
+        await update($, warnings, list => [...list.filter(w => !isFableWarning(w)), text])
       }
     }
     const input = {
