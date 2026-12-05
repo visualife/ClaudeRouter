@@ -22,3 +22,5 @@ End with a report of at most 25 lines:
 - tests run and counts (passed / failed / skipped), the exact command
 - what was not checked
 - the commit hash and branch
+
+If you are 3 turns from your turn limit, stop and send your report with what you have, including ids of anything started and whether anything is left half-changed.

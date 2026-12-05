@@ -2,9 +2,9 @@ import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register } from 'claude-code'
 import type { Agent, Effort, Model, Route, Task, Who } from '../types'
 import { JEV_TIMEOUT_MS, type JevPick, askJev } from './jev'
-import { DEFAULT_OPTIONS, OPTION_ALIASES, OPTION_COMMANDS, WARM_ARM_MS, WARM_AUTO, WARM_EVERY_MS, WARM_MAX_MS, applyArgs, normalize, sizeText } from './options'
+import { CONSULT_COMMANDS, CONSULT_TTL_MS, type ConsultModel, DEFAULT_OPTIONS, OPTION_ALIASES, OPTION_COMMANDS, WARM_ARM_MS, WARM_AUTO, WARM_EVERY_MS, WARM_MAX_MS, applyArgs, consultInstruction, isConsultant, normalize, parseConsult, sizeText } from './options'
 import { type Pin, directiveOf, guard, managerVerdict, toLevel } from './guard'
-import { type End, type Line, type LogPaths, type ToolCounts, REVIEW_AGENT, blockLine, clip, countTool, dateOf, endLine, envLogPaths, fallbackLine, followLine, fromJsonl, isAbsoluteDir, isTempCwd, launchLine, legacyDir, legacyLogPaths, mainLine, mcpLine, mdAll, mdOf, pathsIn, probeLine, projectLogPaths, projectName, reviewPrompt, rowsOf, sessionIds, sessionLine, skillLine, skillsNamed, stamp, taskLine, toJsonl, verdictLine, verdictOf, warmLine, workflowLine } from './sessionlog'
+import { type End, type Line, type LogPaths, type ToolCounts, REVIEW_AGENT, blockLine, clip, consultLine, countTool, dateOf, endLine, envLogPaths, fallbackLine, followLine, fromJsonl, isAbsoluteDir, isTempCwd, launchLine, legacyDir, legacyLogPaths, mainLine, mcpLine, mdAll, mdOf, pathsIn, probeLine, projectLogPaths, projectName, reviewPrompt, rowsOf, sessionIds, sessionLine, skillLine, skillsNamed, stamp, taskLine, toJsonl, verdictLine, verdictOf, warmLine, workflowLine } from './sessionlog'
 import { type EnvFacts, type Front, type Io, agentDirs, costOf, deckText, effortForHeld, envFacts, envWarnings, findFront, isBuiltin, isRouted, mergePrices, parsePrices, pricesEmpty, whoSets } from './orchestrate'
 import { type Els, type Snapshot, drawBand, drawStrip } from './band'
 import { drawPane } from './pane'
@@ -32,6 +32,9 @@ const prices = atom({ plugin: 'agent-ClaudeRouter', key: 'prices' } as const, {}
 const logfile = atom({ plugin: 'agent-ClaudeRouter', key: 'logfile' } as const, null)
 
 // Shared by the hooks below. A reload starts them over; $.state keeps what the band shows.
+// /cr-consult: the one-shot "consult pending" state. The next spawn of the consultant agent keeps this model (opus or fable) instead
+// of Sonnet and clears it. It expires 10 minutes (CONSULT_TTL_MS) after the command, checked on the clock tick, on a turn start and on a spawn.
+let consult: { model: ConsultModel; effort: Effort; question: string; at: number } | null = null
 let busy = false
 let frame = 0
 let terminal = false
@@ -79,8 +82,8 @@ const openWindow = (armMin: number): void => { windowArmMin = armMin; windowPing
 const warmEvent = (at: number, n: number, event: string, facts: Record<string, string | number | boolean>): Line => ({ t: 'warm', at, n, event, ...facts })
 // An error's class name only, never its message
 const errorClass = (err: unknown): string => (err instanceof Error ? err.name : typeof err).replace(/[^\w.-]/g, '').slice(0, 40) || 'unknown'
-// Fable is out of usage: until this time (ms) every Fable request is sent as Opus. The model id the main thread last sent
-// says which model a rate-limit failure belongs to.
+// Fable is out of usage: until this time (ms) every Fable request is sent as Sonnet (the orchestrator's main thread goes to
+// Opus instead, see mainHold). The model id the main thread last sent says which model a rate-limit failure belongs to.
 let fableOut: { until: number; clock: string; note: string; prefix: string } | null = null
 let lastMainModel = ''
 const FABLE_OUT_DEFAULT_MS = 60 * 60 * 1000
@@ -89,10 +92,33 @@ const FABLE_REPEAT_WINDOW_MS = 10 * 60 * 1000
 const FABLE_REPEAT_HOLD_MS = 15 * 60 * 1000
 const PROBE_EVERY_MS = 10 * 60 * 1000
 let lastFableLimitAt: number | null = null
+let lastOpusLimitAt: number | null = null
+// The model a fallback moved the orchestrator's main thread to (Fable -> Opus, Opus -> Sonnet). It holds for the rest of the
+// session whatever the hold timer says, because every switch re-reads the whole session uncached (prompt caches are per model).
+// Cleared by session.start and by a model command (/cr-orchestrator model, /cr-pin, /cr-fable reset|off).
+let mainHold: Model | null = null
+// Why the main model was chosen on the last main request: orchModel, fallback, person or route. Logged on the main line.
+type ModelWhy = 'orchModel' | 'fallback' | 'person' | 'route'
+let modelWhy: ModelWhy = 'route'
 let lastProbeAt: number | null = null
-const FABLE_OUT_WARNING = 'Fable out of usage · Sonnet until '
-const FABLE_UNAVAILABLE_WARNING = 'Fable unavailable · Sonnet until '
-const isFableWarning = (w: string): boolean => w.startsWith(FABLE_OUT_WARNING) || w.startsWith(FABLE_UNAVAILABLE_WARNING)
+// The text after the dot is the model that carries the work meanwhile: Opus for the orchestrator's main thread, Sonnet otherwise
+const fableOutWarning = (to: string): string => `Fable out of usage · ${to} until `
+const fableUnavailableWarning = (to: string): string => `Fable unavailable · ${to} until `
+const isFableWarning = (w: string): boolean => /^Fable (out of usage|unavailable) · \w+ until /.test(w)
+const OPUS_FALLBACK_WARNING = 'Opus unavailable · Sonnet for this session'
+// Rate-limit hold: when a usage cap shows (a window at 100%, or details that say usage, limit or quota) until the reset, else an
+// hour; a plain 429 holds nothing unless it is a repeat within 10 minutes (15 minutes). Null = no hold.
+function usageHoldUntil(spent: { percentUsed: number; resetsAt?: unknown }[], details: unknown, now: number, repeat: boolean): number | null {
+  if (spent.some(r => r.percentUsed >= 100) || looksLikeUsageCap(details)) {
+    const resets = spent.filter(r => r.percentUsed >= 100 && r.resetsAt).map(r => Date.parse(r.resetsAt as string)).filter(t => Number.isFinite(t) && t > now)
+    return resets.length > 0 ? Math.min(...resets) : now + FABLE_OUT_DEFAULT_MS
+  }
+  return repeat ? now + FABLE_REPEAT_HOLD_MS : null
+}
+const clockOf = (ms: number): string => {
+  const at = new Date(ms)
+  return `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
+}
 // The error details are read for words only, never kept: "usage", "limit" or "quota" without "overloaded" or "try again"
 const looksLikeUsageCap = (details: unknown): boolean => typeof details === 'string' && /usage|limit|quota/i.test(details) && !/overloaded|try again/i.test(details)
 // The model itself cannot be used (not the usage cap, which the rate_limit path handles): overloaded, model not found, unknown
@@ -121,7 +147,7 @@ let prevRoute: { model: Model; effort: Effort } | null = null
 const jevMemo = new Map<string, JevPick | null>()
 // who: which of its model and effort someone other than the router set (agent file, Agent call, environment, default).
 // The router routes only the part nobody set; the rest is passed through untouched on every request.
-const subagents = new Map<string, { text: string; subagentType?: string; who: Who }>()
+const subagents = new Map<string, { text: string; subagentType?: string; who: Who; consultEffort?: Effort }>()
 // The Agent call's own effort, by tool call id: agent.spawn does not carry it, the tool.call before it does
 const callEfforts = new Map<string, string>()
 // The Workflow the main thread last launched this task ('' when its input names none), or null when none has run
@@ -295,7 +321,11 @@ const byteLength = (text: string) => new TextEncoder().encode(text).length
 // Puts the rules into the main conversation as a note. Never into a sub-agent: its loop has its own conversation.
 // Resolves to why it failed, or null.
 async function injectRules($: EngineInterface, rules: string): Promise<string | null> {
-  const text = `<orchestrator-rules source="~/.claude/orchestrator.md">\nClaudeRouter orchestrator mode is on. You manage; you do not do the work. These rules apply to this session until the mode is turned off:\n\n${rules}\n</orchestrator-rules>`
+  return appendNote($, `<orchestrator-rules source="~/.claude/orchestrator.md">\nClaudeRouter orchestrator mode is on. You manage; you do not do the work. These rules apply to this session until the mode is turned off:\n\n${rules}\n</orchestrator-rules>`)
+}
+
+// Adds one note to the main conversation as a user message. Resolves to why it failed, or null.
+async function appendNote($: EngineInterface, text: string): Promise<string | null> {
   try {
     const done = await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] } })
     return 'deny' in done && done.deny ? String(done.deny) : null
@@ -413,7 +443,34 @@ async function runOption($: EngineInterface, sub: string, args: string): Promise
     lastFableLimitAt = null
     await update($, warnings, list => list.filter(w => !isFableWarning(w)))
   }
+  // A model command ends the session hold: the main thread goes back to the configured model
+  if (mainHold !== null && next && ((sub === 'orchestrator' && modelOnly) || sub === 'pin' || (sub === 'fable' && ['reset', 'off'].includes(args.trim().toLowerCase())))) {
+    mainHold = null
+    lastOpusLimitAt = null
+    await update($, warnings, list => list.filter(w => w !== OPUS_FALLBACK_WARNING))
+  }
   return { text }
+}
+
+// A consult nobody used within CONSULT_TTL_MS is dropped, with one log line (now = Infinity drops it whatever its age)
+async function expireConsult($: EngineInterface, now: number): Promise<void> {
+  if (consult === null || now - consult.at < CONSULT_TTL_MS) return
+  const gone = consult
+  consult = null
+  await emit($, consultLine(Number.isFinite(now) ? now : gone.at, taskNo, { model: gone.model, effort: gone.effort, question: gone.question, outcome: 'expired' }))
+}
+
+// /cr-consult [opus|fable] <question>, /cr-consult-opus, /cr-consult-fable: calls no model. It adds the instruction to the main thread
+// and records the pending consult; the agent.spawn handler keeps the model for the next consultant spawn.
+async function runConsult($: EngineInterface, command: string, args: string): Promise<Reply> {
+  const { model, effort, question } = parseConsult(args, CONSULT_COMMANDS[command] ?? null)
+  const now = await $.clock.now()
+  const failed = await appendNote($, consultInstruction(model, effort, question))
+  if (failed !== null) return { text: `consult not started: the instruction could not be added (${failed})` }
+  // A consult still pending is replaced only now that the new one is in: it was never used
+  await expireConsult($, Number.POSITIVE_INFINITY)
+  consult = { model, effort, question, at: now }
+  return { text: `consult queued: the next ${model} consultant (effort ${effort}) gets a brief from the main thread (${CONSULT_TTL_MS / 60_000} min to use it)` }
 }
 
 // /cr-deck: the same deck the pane draws, as text with exact figures
@@ -478,7 +535,7 @@ async function runPane($: EngineInterface): Promise<Reply> {
 // file commands (claude.ai project threads, Remote Control). skill.prompt sees the expanded text; runMarker runs the same
 // function as the runtime command and the text the model gets is replaced by the reply, to be printed verbatim.
 // /cr (the pane) has no text form: its stub runs cr-status.
-const MARKER = /^\[cr-cmd\][ \t]+(cr(?:-[a-z]+)?)[ \t]*(.*)$/m
+const MARKER = /^\[cr-cmd\][ \t]+(cr(?:-[a-z]+)*)[ \t]*(.*)$/m
 export function markerOf(text: string): { command: string; args: string } | null {
   const m = MARKER.exec(text)
   if (!m) return null
@@ -490,6 +547,7 @@ export function markerOf(text: string): { command: string; args: string } | null
 async function runCommand($: EngineInterface, command: string, args: string): Promise<Reply | null> {
   const option = COMMANDS.find(([name]) => `cr-${name}` === command)
   if (option) return runOption($, option[1], args)
+  if (Object.hasOwn(CONSULT_COMMANDS, command)) return runConsult($, command, args)
   if (command === 'cr-deck') return runDeck($, args)
   if (command === 'cr-log') return runLog($, args)
   if (command === 'cr-review') return runReview($, args)
@@ -518,6 +576,10 @@ export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     fableOut = null
     lastFableLimitAt = null
+    lastOpusLimitAt = null
+    mainHold = null
+    consult = null
+    modelWhy = 'route'
     lastProbeAt = null
     lastMainModel = ''
     busy = false
@@ -535,6 +597,9 @@ export const register: Register = on => {
     await $.command.register({ name: 'cr-review', description: 'ClaudeRouter: review the last n session logs of this project (default 10) with one Sonnet agent', immediate: true })
     await $.command.register({ name: 'cr-prices', description: 'ClaudeRouter: reload the price table and say which prices are filled in', immediate: true })
     await $.command.register({ name: 'cr-deck', description: 'ClaudeRouter: the agent deck as text: each agent, its model and effort, who set them, tokens in and out', immediate: true })
+    for (const name of Object.keys(CONSULT_COMMANDS)) {
+      await $.command.register({ name, description: `ClaudeRouter: ask an Opus or Fable consultant one question, effort medium unless named (/${name} ${name === 'cr-consult' ? '[opus|fable] ' : ''}[effort] <question>)`, immediate: true })
+    }
     for (const [name, sub] of COMMANDS) {
       await $.command.register({ name: `cr-${name}`, description: `ClaudeRouter: ${sub === name ? sub : `${sub} (short: ${name})`} (/cr-${name} with no argument shows its usage)`, immediate: true })
     }
@@ -639,6 +704,7 @@ export const register: Register = on => {
     // Keep-warm: once a minute, ping the cache if the window is open and the main thread has been idle for WARM_EVERY_MS (55 min by default; the cache TTL is 1 h)
     $.clock.every(60_000, async () => {
       const now = await $.clock.now()
+      await expireConsult($, now)
       const { warmUntil } = await read($, options)
       // The clock row counts in minutes: redraw once a minute while a window is open
       if (warmUntil > now) $.ui.invalidate('ui.render')
@@ -717,6 +783,11 @@ export const register: Register = on => {
     on('command.run', { command: `cr-${name}` }, async ($, e) => runOption($, sub, e.args)).catch(($, e, next) => next(e))
   }
 
+  // Runs when you type /cr-consult, /cr-consult-opus, /cr-consult-fable
+  for (const name of Object.keys(CONSULT_COMMANDS)) {
+    on('command.run', { command: name }, async ($, e) => runConsult($, name, e.args)).catch(($, e, next) => next(e))
+  }
+
   // Runs when you type /cr-deck, /cr-log, /cr-review [n]
   on('command.run', { command: 'cr-deck' }, async ($, e) => runDeck($, e.args))
   on('command.run', { command: 'cr-log' }, async ($, e) => runLog($, e.args))
@@ -742,6 +813,7 @@ export const register: Register = on => {
     if (e.agentId) return next(e)
     busy = true
     busySince = await $.clock.now()
+    await expireConsult($, busySince)
     // A hand-back wakes the main loop to read a sub-agent's report: it continues the last task, it is not a new one
     const last = (await read($, tasks)).at(-1)
     if (last && HAND_BACK.test(e.text)) {
@@ -789,7 +861,6 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // Runs before each request to the model: picks the model and effort, then records what was chosen
   // A main-thread request that failed on a rate limit while it ran on Fable: Fable is out. Opus carries the session until
   // the reset time (a rate-limit window at 100% that says when it resets), else an hour. The engine offers no way to retry
   // from here, so the next request is the retry. Only the error's kind is read, never its text.
@@ -803,37 +874,53 @@ export const register: Register = on => {
     const spent = await $.session.usage().then(u => u.rateLimits, () => [])
     const details = (e as { error_details?: unknown }).error_details
     await emit($, probeLine(now, { source: 'failure', code: typeof e.error === 'string' ? e.error : null, detailsLen: detailsLength(details), who: e.agent_id ? 'agent' : 'main', family: familyOf(lastMainModel), limits: spent }))
-    const enabled = normalize(await read($, options)).fableFallback !== 'off'
+    const saved = normalize(await read($, options))
+    const enabled = saved.fableFallback !== 'off'
+    // The orchestrator's main thread (not pinned) is moved by the fallback chain Fable -> Opus -> Sonnet and then holds there
+    const managed = !e.agent_id && saved.orchestrator !== 'off' && saved.orchModel !== 'keep'
+    const target = managed && saved.orchModel === 'fable' ? 'Opus' : 'Sonnet'
     if (enabled && e.error === 'rate_limit' && !e.agent_id && familyOf(lastMainModel) === 'fable' && !fableOut) {
-      const capped = spent.some(r => r.percentUsed >= 100)
       const repeat = lastFableLimitAt !== null && now - lastFableLimitAt <= FABLE_REPEAT_WINDOW_MS
       lastFableLimitAt = now
-      let until: number | null = null
-      if (capped || looksLikeUsageCap(details)) {
-        const resets = spent.filter(r => r.percentUsed >= 100 && r.resetsAt).map(r => Date.parse(r.resetsAt as string)).filter(t => Number.isFinite(t) && t > now)
-        until = resets.length > 0 ? Math.min(...resets) : now + FABLE_OUT_DEFAULT_MS
-      } else if (repeat) until = now + FABLE_REPEAT_HOLD_MS
+      const until = usageHoldUntil(spent, details, now, repeat)
       if (until !== null) {
-        const at = new Date(until)
-        const clock = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
-        fableOut = { until, clock, note: '', prefix: FABLE_OUT_WARNING }
+        const clock = clockOf(until)
+        fableOut = { until, clock, note: '', prefix: fableOutWarning(target) }
         lastFableLimitAt = null
-        await update($, warnings, list => [...list.filter(w => !isFableWarning(w)), `${FABLE_OUT_WARNING}${clock}`])
-        await emit($, fallbackLine(now, { from: MODEL_IDS.fable, to: MODEL_IDS.sonnet, until, reason: 'rate_limit' }))
+        if (managed && saved.orchModel === 'fable') mainHold = 'opus'
+        await update($, warnings, list => [...list.filter(w => !isFableWarning(w)), `${fableOutWarning(target)}${clock}`])
+        await emit($, fallbackLine(now, { from: MODEL_IDS.fable, to: MODEL_IDS[target === 'Opus' ? 'opus' : 'sonnet'], until, reason: 'rate_limit' }))
       }
     }
     // The model itself is unavailable (not found, not on the plan, access denied, overloaded): the same hold as a usage cap
     if (enabled && !e.agent_id && familyOf(lastMainModel) === 'fable' && !fableOut && isFableUnavailable(e.error, details)) {
       const until = now + FABLE_OUT_DEFAULT_MS
-      const at = new Date(until)
-      const clock = `${String(at.getHours()).padStart(2, '0')}:${String(at.getMinutes()).padStart(2, '0')}`
-      fableOut = { until, clock, note: '', prefix: FABLE_UNAVAILABLE_WARNING }
-      await update($, warnings, list => [...list.filter(w => !isFableWarning(w)), `${FABLE_UNAVAILABLE_WARNING}${clock}`])
-      await emit($, fallbackLine(now, { from: MODEL_IDS.fable, to: MODEL_IDS.sonnet, until, reason: 'unavailable' }))
+      const clock = clockOf(until)
+      fableOut = { until, clock, note: '', prefix: fableUnavailableWarning(target) }
+      if (managed && saved.orchModel === 'fable') mainHold = 'opus'
+      await update($, warnings, list => [...list.filter(w => !isFableWarning(w)), `${fableUnavailableWarning(target)}${clock}`])
+      await emit($, fallbackLine(now, { from: MODEL_IDS.fable, to: MODEL_IDS[target === 'Opus' ? 'opus' : 'sonnet'], until, reason: 'unavailable' }))
+    }
+    // The orchestrator's main thread is on Opus (by orchModel, or after the Fable fallback) and Opus fails the same ways: Sonnet
+    // carries the rest of the session
+    if (enabled && managed && familyOf(lastMainModel) === 'opus' && mainHold !== 'sonnet') {
+      let reason: string | null = null
+      if (e.error === 'rate_limit') {
+        const repeat = lastOpusLimitAt !== null && now - lastOpusLimitAt <= FABLE_REPEAT_WINDOW_MS
+        lastOpusLimitAt = now
+        if (usageHoldUntil(spent, details, now, repeat) !== null) reason = 'rate_limit'
+      } else if (isFableUnavailable(e.error, details)) reason = 'unavailable'
+      if (reason !== null) {
+        mainHold = 'sonnet'
+        lastOpusLimitAt = null
+        await update($, warnings, list => (list.includes(OPUS_FALLBACK_WARNING) ? list : [...list, OPUS_FALLBACK_WARNING]))
+        await emit($, fallbackLine(now, { from: MODEL_IDS.opus, to: MODEL_IDS.sonnet, until: now + FABLE_OUT_DEFAULT_MS, reason }))
+      }
     }
     return next(e)
   }).catch(($, e, next) => next(e))
 
+  // Runs before each request to the model: picks the model and effort, then records what was chosen
   on('turn.step', async function* ($, request, next) {
     // Fable out of usage: after the reset the state clears; until then a Fable request goes out as Sonnet, effort unchanged.
     // This beats the Fable lock and claude mode, for the main thread and for sub-agents alike.
@@ -842,8 +929,9 @@ export const register: Register = on => {
       await update($, warnings, list => list.filter(w => !isFableWarning(w)))
     }
     const swapped = fableOut !== null && familyOf(request.model) === 'fable'
-    const e = swapped ? { ...request, model: MODEL_IDS.sonnet } : request
-    const sub = e.agentId ? subagents.get(e.agentId) : undefined
+    const sub = request.agentId ? subagents.get(request.agentId) : undefined
+    // A Fable consultant goes to Opus while Fable is out (the main thread's chain); any other Fable request goes to Sonnet
+    const e = swapped ? { ...request, model: isConsultant(sub?.subagentType) ? MODEL_IDS.opus : MODEL_IDS.sonnet } : request
     const meta = e.agentId ? agentMeta.get(e.agentId) : undefined
     if (meta) meta.steps += 1
     // Options saved by an older version lack the guard fields, or carry the old fableLock flag: normalize fills them in
@@ -909,18 +997,22 @@ export const register: Register = on => {
     if (claudeMode || lockMain || (heldModel && heldEffort)) {
       const level = toLevel(e.effort)
       const shown: Model = family ?? 'fable'
-      // The orchestrator's own model: Fable by default (Sonnet while Fable is out), Opus, or the session's own with keep.
+      // The orchestrator's own model: Sonnet by default, Opus or Fable when the person chose them, or the session's own with keep. After a
+      // fallback (Fable -> Opus -> Sonnet) mainHold keeps the main thread where it landed until the next session or model command.
       // A pin or an "@model" prefix never reaches here (lockMain is false), so they still win.
       // An unknown model id (family null) is never rewritten.
       const orchPick: Model | null = !claudeMode && !e.agentId && orchestrating && family !== null && opts.orchModel !== 'keep'
-        ? (opts.orchModel === 'fable' && fableOut ? 'sonnet' : opts.orchModel) : null
+        ? (mainHold ?? (opts.orchModel === 'fable' && fableOut ? 'opus' : opts.orchModel)) : null
       const out = orchPick ? { ...e, model: idFor(orchPick, e.model) } : e
       const shownModel: Model = orchPick ?? shown
-      if (!e.agentId) lastMainModel = out.model
+      if (!e.agentId) {
+        lastMainModel = out.model
+        modelWhy = orchPick ? (mainHold !== null || orchPick !== opts.orchModel ? 'fallback' : 'orchModel') : 'person'
+      }
       const passed = yield* next(out)
       const why = claudeMode ? 'claude code mode · routing off' : e.agentId
         ? (sub ? `model ${sub.who.model} · effort ${sub.who.effort} · left as they are` : `${family} lock · agent left as it is`)
-        : orchPick ? `orchestrator · manager on ${orchPick}${orchPick !== opts.orchModel ? ' (Fable out of usage)' : ''}`
+        : orchPick ? `orchestrator · manager on ${orchPick}${orchPick !== opts.orchModel ? (opts.orchModel === 'fable' && orchPick === 'opus' ? ' (Fable out of usage)' : ' (fallback)') : ''}`
         : orchestrating && !(family === null || locked) ? 'orchestrator · your model choice is left as it is' : `${family ?? 'unknown model'} lock · your model choice is left as it is`
       const kept: Route = { model: shownModel, effort: level ?? 'high', conf: 1, kept: true, by: 'rules', engineModel: out.model, source: e.agentId ? 'subagent' : 'main', why }
       await update($, route, () => kept)
@@ -983,20 +1075,22 @@ export const register: Register = on => {
       limits = guarded.limits
     }
     if (heldEffort) {
-      const level = toLevel(e.effort)
+      const level = sub?.consultEffort ?? toLevel(e.effort)
       if (level) pick = { ...pick, effort: level }
     }
     // Fable is out: nothing the router or a pin picks may go to Fable
+    const fellBack = swapped || (fableOut !== null && pick.model === 'fable')
     if (fableOut && pick.model === 'fable') pick = { ...pick, model: 'sonnet' }
     const kept = familyOf(e.model) === pick.model
     const sentId = heldModel ? e.model : idFor(pick.model, e.model)
     if (!e.agentId) {
       lastMainModel = sentId
+      modelWhy = fellBack ? 'fallback' : turnPin || opts.pin ? 'person' : 'route'
       routedLocked = opts.locks.includes(pick.model) ? sentId : null
       lastMain = { model: pick.model, effort: pick.effort }
     }
     // A held effort goes out exactly as it arrived, a number or a level this router does not pick
-    const sentEffort = heldEffort ? e.effort : pick.effort
+    const sentEffort = heldEffort ? (sub?.consultEffort ?? e.effort) : pick.effort
     const result = yield* next({ ...e, model: sentId, ...(sentEffort === undefined ? {} : { effort: sentEffort }) })
 
     const decided: Route = {
@@ -1147,6 +1241,11 @@ export const register: Register = on => {
       envModel: env.force,
       envEffort: env.effort,
     })
+    // A consult: the next consultant spawn keeps the chosen model, as if the owner chose it. Any other agent, and a consultant with no
+    // consult pending, never starts on Opus or Fable.
+    await expireConsult($, await $.clock.now())
+    const consulting = consult !== null && isConsultant(e.subagentType) ? consult : null
+    if (consulting) who = { model: 'orchestrator', effort: 'orchestrator' }
     const pick = pickRoute({ text, tools: [], subagentType: e.subagentType, creative: opts.creative })
     // Subagents never start on Opus (or Fable), planners included: they run on Sonnet or Haiku
     const spawnModel = (pick.model === 'opus' || pick.model === 'fable') ? 'sonnet' : pick.model
@@ -1160,15 +1259,20 @@ export const register: Register = on => {
     const inherit = isRouted(who.model) && parentLocked && opts.orchestrator === 'off' && !(e.subagentType === 'workflow-subagent' && parentUnknown)
     if (inherit) who = { model: 'default', effort: isRouted(who.effort) ? 'default' : who.effort }
     // Claude Code mode: the Agent call goes out exactly as it came
-    const sendModel = opts.mode === 'claude' ? e.model : isRouted(who.model) ? spawnModel : inherit ? e.parentModel : e.model
+    const strongCall = isConsultant(e.subagentType) && (familyOf(e.model) === 'opus' || familyOf(e.model) === 'fable')
+    const sendModel = consulting ? consulting.model : strongCall ? 'sonnet' : opts.mode === 'claude' ? e.model : isRouted(who.model) ? spawnModel : inherit ? (parentFamily === 'opus' || parentFamily === 'fable' ? 'sonnet' : e.parentModel) : e.model
     const result = await next(sendModel === e.model ? e : { ...e, model: sendModel })
     if (result.deny) return result
+    if (consulting) {
+      consult = null
+      await emit($, consultLine(await $.clock.now(), taskNo, { model: consulting.model, effort: consulting.effort, question: consulting.question, outcome: 'used' }))
+    }
 
     // Orchestrator on: a general-purpose agent has no roster role, the band says so
     if (opts.orchestrator === 'on' && e.subagentType === 'general-purpose') {
       await update($, warnings, list => (list.includes(GENERAL_WARNING) ? list : [...list, GENERAL_WARNING]))
     }
-    if (result.agentId) subagents.set(result.agentId, { text, subagentType: e.subagentType, who })
+    if (result.agentId) subagents.set(result.agentId, { text, subagentType: e.subagentType, who, ...(consulting ? { consultEffort: consulting.effort } : {}) })
     const agent: Agent = {
       id: result.agentId ?? null,
       name: e.description || e.subagentType,
@@ -1243,7 +1347,7 @@ export const register: Register = on => {
         mainToolCounts = {}
         mainGuardBlocked = 0
         const empty = !model && split.tokensIn + split.tokensCached + split.tokensOut + split.tokensWrite === 0 && Object.keys(tools).length === 0 && guardBlocked === 0
-        if (!empty) await emit($, mainLine(at, taskNo, { model: model || '—', effort: (await read($, route))?.effort ?? null, in: split.tokensIn, cached: split.tokensCached, out: split.tokensOut, cost, sec: seconds, tools, guardBlocked }))
+        if (!empty) await emit($, mainLine(at, taskNo, { model: model || '—', effort: (await read($, route))?.effort ?? null, in: split.tokensIn, cached: split.tokensCached, out: split.tokensOut, cost, sec: seconds, tools, guardBlocked, modelWhy }))
         // The report is rewritten after each main turn, so a session that never sees session.end (a spare one) still has it
         if (logPath) await writeMd($, at)
       }

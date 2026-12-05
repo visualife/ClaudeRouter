@@ -22,3 +22,5 @@ End with a report of at most 20 lines, one verdict per check:
 - PASS, FAIL or NOT CHECKED, the command or action, the count or the evidence
 - for each FAIL: the failing name and the relevant error lines
 - what was not checked and why
+
+If you are 3 turns from your turn limit, stop and send your report with what you have, including ids of anything started and whether anything is left half-changed.

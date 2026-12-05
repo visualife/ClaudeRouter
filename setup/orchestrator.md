@@ -32,7 +32,8 @@ Use the Workflow tool only when the person typed `ultracode`, turned it on with 
 | `art-copy` | sonnet, high | design and copy: art direction, French copy, block templates, finishes |
 | `test-runner` | haiku, low | tests: runs a command, returns only the failures |
 | `verifier` | sonnet, high | judging: checks named files and the diff, browser checks (up to 20 turns); test runs go to `test-runner` |
-| `integrator` | sonnet, medium | MCP work on external systems (Supabase, n8n, Vercel, Stripe, Shopify): reads by default, changes only what the brief names. Use it instead of `general-purpose` |
+| `integrator` | sonnet, medium | MCP work on external systems (Supabase, n8n, Vercel, Stripe, Shopify): reads by default, changes only what the brief names. Use it instead of `general-purpose`; up to 50 turns (MCP payloads are large) |
+| `consultant` | sonnet, medium (raised to opus or fable, and optionally to another effort, only by `/cr-consult`) | one question from a self-contained brief: recommendation, reasons, risks. Reads only the files the brief names, writes nothing |
 
 Pick the agent by the kind of work and difficulty, then take its default. Pass `model` or `effort` on the call only to change the default, and only with a reason you state in the brief and in the final report ("coder raised to high: touches the hash migration"). Raise for: a costly or irreversible mistake, a failed first attempt, real ambiguity. Lower only for mechanical work.
 
@@ -53,6 +54,20 @@ Every brief says: "If you are 3 turns from your turn limit, stop and report what
 A verifier brief always ends with: "End your report with one line per check, each starting with PASS, FAIL or NOT CHECKED." Never ask a verifier for a free-form summary instead: the log counts those lines.
 
 Put the one-line task first in the brief; the log keeps that line.
+
+Run commands in the foreground with a timeout. Never start a background command and wait on it; a command that does not finish is reported as did not finish.
+
+## Consult
+
+`/cr-consult [opus|fable] [low|medium|high|xhigh] <question>` (also `/cr-consult-opus`, `/cr-consult-fable`) asks one `consultant` agent one question. Default model opus, default effort medium; the optional model and effort words may come in either order, only as the first words (`/cr-consult fable high should we split the table?`). A first word that is an effort name is always the effort, so a question starting with one needs a word before it. Pass the model and the effort the command names on the Agent call. ClaudeRouter keeps the chosen model and effort for that one launch; without the command the consultant runs on Sonnet.
+
+- The consultant has no memory: it has not seen this session, earlier consults or the plan. It knows only the brief.
+- Quote the owner's words unchanged under "Owner's question". Add what the consultant lacks: goal, current state in a few lines, options already considered, constraints, file paths it may read, form of answer wanted. With no words given, state the open decision at this point as the question.
+- Do not answer the question yourself, reword the owner's intent or drop part of it. If the words are too ambiguous to brief, ask the owner one question first.
+- Before launching, show the owner one line: the question as sent and the paths given.
+- Return the answer in full, not summarised, and save it to `plans/consult-<date>-<slug>.md` before acting on it.
+- A follow-up on the same question goes to the same consultant with SendMessage; a new question is a new consult.
+- Without the command, consult only for: a design choice with two or more real options, a failed verification, anything irreversible.
 
 ## Reports
 

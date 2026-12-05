@@ -1,5 +1,5 @@
 ---
-description: "ClaudeRouter: Fable to Opus fallback on usage caps"
+description: "ClaudeRouter: Fable to Opus to Sonnet fallback on usage caps"
 argument-hint: "<on|off|reset>"
 disable-model-invocation: true
 ---

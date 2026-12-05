@@ -55,10 +55,12 @@ export function countTool(counts: Readonly<ToolCounts>, tool: string): ToolCount
 export const handsOnOf = (counts: Readonly<ToolCounts>): number => HANDS_ON_TOOLS.reduce((a, t) => a + (Object.hasOwn(counts, t) ? num(counts[t]) : 0), 0)
 
 // tools / handsOn / guardBlocked are the main thread's own work in this turn; left out when the caller passes none (older callers)
-export const mainLine = (at: number, n: number, m: { model: string; effort: string | null; in: number; cached: number; out: number; cost: number | null; sec: number; tools?: ToolCounts; guardBlocked?: number }): Line => ({
+export const mainLine = (at: number, n: number, m: { model: string; effort: string | null; in: number; cached: number; out: number; cost: number | null; sec: number; tools?: ToolCounts; guardBlocked?: number; modelWhy?: string }): Line => ({
   t: 'main', at, n, model: clip(m.model, 60), effort: m.effort, in: num(m.in), cached: num(m.cached), out: num(m.out), cost: m.cost, sec: Math.round(num(m.sec)),
   ...(m.tools ? { tools: Object.fromEntries(Object.entries(m.tools).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).slice(0, MAX_TOOL_NAMES + 1).map(([k, v]) => [clip(k, 60), Math.max(0, Math.round(num(v)))])), handsOn: handsOnOf(m.tools) } : {}),
   ...(m.guardBlocked !== undefined ? { guardBlocked: Math.max(0, Math.round(num(m.guardBlocked))) } : {}),
+  // Why the main model was chosen: orchModel | fallback | person | route (a short code, never text)
+  ...(m.modelWhy ? { modelWhy: clip(m.modelWhy, 12) } : {}),
 })
 
 // Programs whose second word, when it is a plain lowercase word, is a subcommand ("git push", "gh auth", "npm run").
@@ -176,7 +178,10 @@ export const probeLine = (at: number, p: { source: 'failure' | 'measure'; code: 
 
 export const followLine =(at: number, n: number, agent: string): Line => ({ t: 'followup', at, n, agent: clip(agent, 60) })
 
-export type VerdictWord = 'pass' | 'fail' | 'not checked' | 'cut'
+// A /cr-consult: the chosen model and effort, the first line of the owner's question (120 chars), and whether the pass-through was used or expired
+export const consultLine = (at: number, n: number, c: { model: string; effort: string; question: string; outcome: 'used' | 'expired' }): Line => ({ t: 'consult', at, n, model: clip(c.model, 20), effort: clip(c.effort, 20), question: clip(c.question.split(/\r?\n/)[0] ?? '', 120), outcome: c.outcome })
+
+export type VerdictWord ='pass' | 'fail' | 'not checked' | 'cut'
 export const verdictLine = (at: number, n: number, v: { id: string; verdict: VerdictWord; pass: number; fail: number; unchecked: number }): Line => ({ t: 'verdict', at, n, id: clip(v.id, 60), verdict: v.verdict, pass: v.pass, fail: v.fail, unchecked: v.unchecked })
 
 // ── Reading what the lines need ─────────────────────────────────────────────────────────────────────────────

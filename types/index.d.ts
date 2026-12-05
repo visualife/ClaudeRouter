@@ -38,9 +38,9 @@ export type Options = {
   // nothing sets is routed instead of inheriting a locked parent's model, and the main thread's file and shell tools are
   // blocked (see managerBlock). hands: the same with the block lifted, for an emergency; the rules stay loaded. off: as before.
   orchestrator: 'on' | 'hands' | 'off'
-  // The main thread's model while the orchestrator is on or hands on: fable (the default; Sonnet while Fable is out of
-  // usage), opus, or keep (the session's own model, as before). A pin or an "@model" prefix still wins.
-  orchModel: 'fable' | 'opus' | 'keep'
+  // The main thread's model while the orchestrator is on or hands on: sonnet (the default; opus and fable are opt-in), or keep
+  // (the session's own model, as before). A pin or an "@model" prefix still wins.
+  orchModel: 'fable' | 'opus' | 'sonnet' | 'keep'
   // Size in bytes of the orchestrator rules injected into the main session, or null when they are not loaded
   rules: number | null
   // router: the router picks model and effort. claude: Claude Code mode, every request passes through untouched

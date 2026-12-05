@@ -2,6 +2,33 @@
 
 2026-12-03: version 0.6.2. Fable now falls back to Opus whenever it is unavailable (overloaded, model not found, not on the plan, access error), not only on usage rate limits (`isFableUnavailable` in `hooks/register.ts`). The default for flagship creative work is Opus `medium` (craft copy on Opus too); `creativeCap` stays `xhigh` as a ceiling only; `/cr-creative fable` still selects Fable. Tests were updated but not run: no runner in the repo.
 
+## Sonnet orchestrator and /cr-consult (2026-12-05, uncommitted, branch sonnet-defaults)
+
+Plan and decisions: `plans/opus-orchestrator.md` (its Part 1 still describes the first, replaced Opus default; the "Decision 2026-12-05" section is the current one).
+
+**Cause found:** the orchestrator main thread ran on Fable because `orchModel: 'fable'` was the coded default in `hooks/options.ts`, applied at turn.step in `hooks/register.ts`. Nothing outside the repo forced a model.
+
+**Changed (not run: no test runner, no tsc on this machine; one verifier read the diff):**
+- `orchModel` default is `sonnet`. Opus and Fable only via `/cr-orchestrator model opus|fable`, `/cr-fable` or a pin.
+- Main-thread fallback: Fable out → Opus, Opus out → Sonnet. This replaces the Fable → Sonnet fallback and makes the 0.6.2 line above true for the main thread.
+- Session hold (`mainHold`): after a fallback, no switch back in the same session; reset at session.start or by a person's model command.
+- Inherit path: an Opus or Fable parent no longer passes its model to sub-agents.
+- `main` log lines carry `modelWhy`; new `t:'consult'` lines with `outcome: used|expired`.
+- `/cr-consult [opus|fable] <question>` plus `/cr-consult-opus`, `/cr-consult-fable` (default opus, question may be empty). It appends an instruction to the main thread and sets a pending consult (10 min). Only the next `consultant` spawn keeps Opus or Fable. A Fable consultant goes to Opus while Fable is out.
+- Consult effort: default `medium` for Opus and Fable (`CONSULT_EFFORT`), optional effort word `low|medium|high|xhigh` in either order with the model (`/cr-consult opus high <question>`). A question whose first word is an effort name is read as the effort. The consult's effort is held on the consultant's requests and overrides its frontmatter, the Agent-call effort and `CLAUDE_CODE_EFFORT_LEVEL`; whether the env override should win is not decided.
+- New agent `consultant` (Read, Glob, Grep) in `agents/` and `setup/agents/`. `setup/orchestrator.md`: consultant row, "Consult" section (no memory, owner's words quoted unchanged, answer saved to `plans/consult-<date>-<slug>.md`), and the rule that workers run commands in the foreground with a timeout.
+- Tests: new `tests/orchfallback.test.ts`, `tests/consult.test.ts`; `tests/orchestrator.test.ts` and `tests/passthrough.test.ts` updated.
+
+**Verifier result:** main-thread logic passed by reading; six defects found and then fixed by a coder; those fixes were not re-verified.
+
+**Open:**
+- Nothing has been executed. First live session is the test. Watch for: does `/cr-consult` start a turn at once or wait for the next message (the 10 min expiry may then be too short); does the command stub ("print the reply, no tool call") win over the instruction to launch the consultant; is an Opus consultant's first request held on Opus; does the engine accept the repeated turnId in the new Fable-out test.
+- Decided 2026-12-05 (owner): an Agent call with an explicit `model: opus|fable` keeps passing through for non-consultant agents (the spawn chain's `: e.model` branch), so a worker can be raised on purpose. Do not block it.
+- `~/.claude/orchestrator.md` and `~/.claude/agents/consultant.md` are not updated: the repo copies in `setup/` must be copied over on each PC for the rules and the agent to exist in sessions.
+- Possible line-ending changes in `types/index.d.ts` and `tests/consult.test.ts`.
+- Lesson: the first coder stalled three times waiting on its own background command and was stopped; it had left a duplicated block in `hooks/register.ts`.
+- Not started: Part 2 of the plan (worker report block, escalation rule, main-thread share in `/cr-deck`, model-switch count).
+
 ## Usage reduction plan (2026-11-29)
 
 See `plans/usage-reduction.md`. The research has been checked against our transcripts. Findings:

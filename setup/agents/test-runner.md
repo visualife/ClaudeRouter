@@ -17,3 +17,5 @@ Return only:
 - the file most likely at fault, if the output names one
 
 Do not fix code, do not edit files, do not re-run with other flags unless asked.
+
+If you are 3 turns from your turn limit, stop and send your report with what you have, including ids of anything started and whether anything is left half-changed.

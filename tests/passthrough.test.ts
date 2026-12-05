@@ -75,7 +75,7 @@ test('a subagent with no named model is still routed', async ($, on) => {
   expect(sent).toBe('claude-haiku-5-5/low')
 })
 
-test('a subagent of a locked session inherits the model and stays on it', async ($, on) => {
+test('a subagent of a locked Fable session does not inherit Fable: it goes to Sonnet and stays on it', async ($, on) => {
   let spawned = ''
   let sent = ''
   world(on, e => { spawned = e.model ?? ''; return { model: e.model ?? 'haiku', agentId: 'a1' } })
@@ -89,7 +89,7 @@ test('a subagent of a locked session inherits the model and stays on it', async 
     tool_use_id: 'u1', prompt: 'find where the routes are defined', description: 'Map the routes', subagentType: 'Explore',
     provider: { plugin: 'engine', tier: 'core' }, parentModel: 'claude-fable-5-1', background: true, fork: false,
   })
-  expect(spawned).toBe('claude-fable-5-1')
-  await drain($.turn.step({ turnId: 't1', index: 0, agentId: 'a1', model: 'claude-fable-5-1', effort: 'high', messageCount: 1 }))
-  expect(sent).toBe('claude-fable-5-1/high')
+  expect(spawned).toBe('sonnet')
+  await drain($.turn.step({ turnId: 't1', index: 0, agentId: 'a1', model: 'claude-sonnet-5-5', effort: 'high', messageCount: 1 }))
+  expect(sent).toBe('claude-sonnet-5-5/high')
 })

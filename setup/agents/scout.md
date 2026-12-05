@@ -20,3 +20,5 @@ Report, at most 30 lines:
 - one line per hit: `path:line` then the fact in a few words
 - what you looked for and did not find
 - nothing else: no advice, no plan, no summary of the repo
+
+If you are 3 turns from your turn limit, stop and send your report with what you have, including ids of anything started and whether anything is left half-changed.

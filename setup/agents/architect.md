@@ -22,3 +22,5 @@ End with a report of at most 25 lines:
 - the decisions, one line each
 - what was not checked
 - risks, in order of cost if wrong
+
+If you are 3 turns from your turn limit, stop and send your report with what you have, including ids of anything started and whether anything is left half-changed.

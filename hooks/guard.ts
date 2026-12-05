@@ -162,6 +162,10 @@ const ROOT = /^(?:[a-z]:\/|\/\/|\/)/i
 // null when the path cannot be placed (relative with no folder to place it in, drive-relative "c:x", no home for "~").
 function canon(p: string, home?: string, cwd?: string): string | null {
   let n = slashes(p).trim()
+  // Spellings of one Windows location: the extended prefix "//?/c:/x", the MSYS form "/c/x" (Git Bash), and a profile
+  // folder with a domain suffix ("c:/users/me.real/x" is "c:/users/me/x"). Without this, a cwd spelled one way never
+  // matches a path spelled the other, and MAP.md inside the project is refused.
+  n = n.replace(/^\/\/[?.]\//, '').replace(/^\/([a-z])(?=\/|$)/i, '$1:').replace(/^([a-z]:\/users\/[^/.]+)\.[^/]+(?=\/|$)/i, '$1')
   if (n === '~' || n.startsWith('~/')) {
     const h = home ? canon(home) : null
     if (h === null) return null

@@ -19,8 +19,9 @@ export const DEFAULT_OPTIONS: Options = {
   // On by default: the session is the orchestrator (see Options.orchestrator); session.start loads the rules and falls
   // back to off when ~/.claude/orchestrator.md is missing. /cr-orchestrator off: the router behaves as it always did.
   orchestrator: 'on',
-  // The orchestrator's main thread runs on Fable (Sonnet while Fable is out); /cr-orchestrator model opus|keep
-  orchModel: 'fable',
+  // The orchestrator's main thread runs on Sonnet. Opus or Fable only after /cr-orchestrator model opus|fable. Fallback chain:
+  // Fable -> Opus -> Sonnet (Sonnet has none), held for the rest of the session. /cr-orchestrator model keep leaves the session's own model.
+  orchModel: 'sonnet',
   rules: null,
   // router: the router picks model and effort. claude: Claude Code mode, pass-through, nothing is changed.
   mode: 'router',
@@ -97,14 +98,15 @@ export const USAGE = [
   '/cr-orchestrator on     (default) manager only: the session delegates, its file and shell tools are blocked, ~/.claude/orchestrator.md is loaded (/cr-orch is the short form)',
   '/cr-orchestrator hands on   emergency: the block is lifted, the rules stay loaded',
   '/cr-orchestrator off    back to routing the main model, no block',
-  '/cr-orchestrator model fable|opus|keep   the manager\'s own model (default fable, Sonnet while Fable is out; keep = the session\'s model)',
+  '/cr-orchestrator model sonnet|opus|fable|keep   the manager\'s own model (default sonnet; opus and fable are opt-in; fallback Fable -> Opus -> Sonnet, held for the session; keep = the session\'s model)',
   '/cr-mode claude     Claude Code mode: routing off, Claude Code keeps its own model and effort (tracking, logs and costs go on)',
   '/cr-mode router     routing on again (default)',
   '/cr-ultracode advise    detect ultracode, route and log Workflow agents, warn when a task launches too many (default; the mod never turns it on)',
   '/cr-ultracode off       no ultracode chip or warning',
   '/cr-ultracode max=5     Workflow agents one task may launch before the band warns',
-  '/cr-fable reset     Fable is back now: clears the "Fable out of usage" fallback',
-  '/cr-fable off       never fall back to Sonnet when Fable looks out of usage (on = default)',
+  '/cr-fable reset     Fable is back now: clears the "Fable out of usage" fallback and the main thread returns to the configured model',
+  '/cr-fable off       never fall back (Fable to Opus, Opus to Sonnet) when the model looks out of usage (on = default)',
+  '/cr-consult [opus|fable] [low|medium|high|xhigh] <question>   ask one Opus (default) or Fable consultant, at effort medium (default) or the one named, one question: the main thread writes the brief, the consultant sees only that (aliases /cr-consult-opus, /cr-consult-fable; a question that starts with an effort name needs a word before it)',
   '/cr-status          show the current options',
   'Prompt prefix: "@sonnet:med ..." pins that one turn.',
 ].join('\n')
@@ -113,6 +115,56 @@ export const USAGE = [
 export const OPTION_COMMANDS = ['engine', 'warm', 'pin', 'lock', 'unlock', 'cap', 'budget', 'ctx', 'band', 'creative', 'orchestrator', 'mode', 'ultracode', 'fable', 'status'] as const
 // Short names: /cr-kw is /cr-warm, /cr-orch is /cr-orchestrator
 export const OPTION_ALIASES: Record<string, (typeof OPTION_COMMANDS)[number]> = { kw: 'warm', orch: 'orchestrator' }
+
+// /cr-consult: not an option change. The command names and the model each alias fixes (null = a leading word decides, default opus).
+export type ConsultModel = 'opus' | 'fable'
+export const CONSULT_COMMANDS: Record<string, ConsultModel | null> = { 'cr-consult': null, 'cr-consult-opus': 'opus', 'cr-consult-fable': 'fable' }
+// A consult nobody used expires after this long
+export const CONSULT_TTL_MS = 10 * 60 * 1000
+export const CONSULT_AGENT = 'consultant'
+export const isConsultant = (type: string | undefined): boolean => (type ?? '').toLowerCase().split(':').pop() === CONSULT_AGENT
+
+// The effort a consultant runs at unless the owner names one
+export const CONSULT_EFFORT: Effort = 'medium'
+
+// "fable high why is X slow?" -> { fable, high, "why is X slow?" }; no model word is opus, no effort word is CONSULT_EFFORT. The model word and
+// the effort word (exactly a name in EFFORTS) may come in either order, each once, only as the leading words; a fixed model (alias) is not parsed.
+// A first word that is a valid effort name is always taken as the effort. The question is the owner's words, unchanged, and may be empty.
+export function parseConsult(args: string, fixed: ConsultModel | null = null): { model: ConsultModel; effort: Effort; question: string } {
+  let text = args.trim()
+  let model: ConsultModel | null = fixed
+  let effort: Effort | null = null
+  for (let i = 0; i < 2; i++) {
+    const m = /^(\S+)\s*/.exec(text)
+    if (!m) break
+    const word = m[1]!.toLowerCase()
+    if (!fixed && !model && (word === 'opus' || word === 'fable')) model = word
+    else if (!effort && EFFORTS.some(e => e === word)) effort = word as Effort
+    else break
+    text = text.slice(m[0].length)
+  }
+  return { model: model ?? 'opus', effort: effort ?? CONSULT_EFFORT, question: text.trim() }
+}
+
+// The instruction /cr-consult adds to the main thread (the command itself calls no model)
+export function consultInstruction(model: ConsultModel, effort: Effort, question: string): string {
+  const asked = question === '' ? '(no words given: state the open decision at this point as the question)' : question
+  return [
+    `<cr-consult model="${model}" effort="${effort}">`,
+    `The owner ran /cr-consult. Launch the "${CONSULT_AGENT}" agent (Agent tool, subagent_type "${CONSULT_AGENT}", model "${model}", effort "${effort}") with a brief you write, and nothing else for this command.`,
+    '',
+    '- The consultant has no memory: it has not seen this session, earlier consults or the plan. It knows only the brief.',
+    '- Quote the owner\'s words unchanged under "Owner\'s question". Add what the consultant lacks: goal, current state in a few lines, options already considered, constraints, file paths it may read, form of answer wanted. With no words given, state the open decision at this point as the question.',
+    '- Do not answer the question yourself, reword the owner\'s intent or drop part of it. If the words are too ambiguous to brief, ask the owner one question first.',
+    '- Before launching, show the owner one line: the question as sent and the paths given.',
+    '- Return the answer in full, not summarised, and save it to plans/consult-<date>-<slug>.md before acting on it.',
+    '- A follow-up on the same question goes to the same consultant with SendMessage; a new question is a new consult.',
+    '',
+    'Owner\'s question:',
+    asked,
+    '</cr-consult>',
+  ].join('\n')
+}
 
 // "90m", "2h", "45" (minutes) -> ms, or null
 export function parseWindow(s: string): number | null {
@@ -188,7 +240,7 @@ export function applyArgs(args: string, o: Options, now: number): { next: Option
     case 'fable': {
       const a = arg.trim().toLowerCase()
       if (a === 'reset') return { next: o, text: 'fable fallback cleared: Fable requests go to Fable again' }
-      if (a === 'on' || a === 'off') return { next: { ...o, fableFallback: a }, text: a === 'on' ? 'fable fallback: on · Fable out of usage goes to Sonnet until the reset' : 'fable fallback: off · Fable is never swapped for Sonnet (a current fallback is cleared)' }
+      if (a === 'on' || a === 'off') return { next: { ...o, fableFallback: a }, text: a === 'on' ? 'fable fallback: on · Fable out of usage goes to Opus (Sonnet for other requests) until the reset; Opus out goes to Sonnet' : 'fable fallback: off · Fable is never swapped for Opus or Sonnet (a current fallback is cleared)' }
       if (arg !== 'lock' && arg !== 'auto') return { next: null, text: `fable takes reset, on, off, lock or auto\n${USAGE}` }
       return applyArgs(`${arg === 'lock' ? 'lock' : 'unlock'} fable`, o, now)
     }
@@ -227,8 +279,8 @@ export function applyArgs(args: string, o: Options, now: number): { next: Option
       const word = arg.trim().toLowerCase().replace(/\s+/g, ' ')
       if (word.startsWith('model')) {
         const m = word.slice(5).trim()
-        if (m !== 'fable' && m !== 'opus' && m !== 'keep') return { next: null, text: `orchestrator model takes fable, opus or keep\n${USAGE}` }
-        return { next: { ...o, orchModel: m }, text: m === 'keep' ? "orchestrator model: keep · the session's own model is left as it is" : `orchestrator model: ${m}${m === 'fable' ? ' · Sonnet while Fable is out of usage' : ''}` }
+        if (m !== 'fable' && m !== 'opus' && m !== 'sonnet' && m !== 'keep') return { next: null, text: `orchestrator model takes sonnet, opus, fable or keep\n${USAGE}` }
+        return { next: { ...o, orchModel: m }, text: m === 'keep' ? "orchestrator model: keep · the session's own model is left as it is" : `orchestrator model: ${m}${m === 'fable' ? ' · Opus while Fable is out of usage, Sonnet if Opus is out too' : m === 'opus' ? ' · Sonnet while Opus is out of usage' : ''}` }
       }
       const mode = word === 'hands' || word === 'hands on' ? 'hands' : word
       if (mode !== 'on' && mode !== 'off' && mode !== 'hands') return { next: null, text: `orchestrator takes on, hands on or off\n${USAGE}` }

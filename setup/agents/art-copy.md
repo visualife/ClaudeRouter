@@ -22,3 +22,5 @@ End with a report of at most 25 lines:
 - the direction taken, in two or three lines
 - what was not checked (render, device, contrast, length limits)
 - the commit, if the brief asked for one
+
+If you are 3 turns from your turn limit, stop and send your report with what you have, including ids of anything started and whether anything is left half-changed.
