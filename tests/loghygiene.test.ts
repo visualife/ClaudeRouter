@@ -512,6 +512,25 @@ test('only workflow-subagent spawns count as workflow agents, not a plain Agent 
   await strip.unmount()
 })
 
+test('a roster agent started by a Workflow script is counted and tagged wf, and routed like a plain Agent call', async ($, on) => {
+  const { written } = world(on)
+  await $.session.start({ cwd: 'C:/work/site', surface: 'desktop', isInteractive: true })
+  await $.command.run({ command: 'cr-band', args: 'route', ...CMD })
+  await $.turn.start({ turnId: 't1', text: 'run the workflow' })
+  await $.tool.call({ tool: 'Workflow', meta: { name: 'audit' }, agentId: undefined } as never)
+  // The engine marks every agent a workflow script's agent() starts with `workflow`; its type stays the roster name
+  for (let i = 0; i < 6; i++) await $.agent.spawn({ ...SPAWN, tool_use_id: 'wf-call', parentModel: '', workflow: { runId: 'wf_test', agentIndex: i + 1 } } as never)
+  await $.agent.spawn({ ...SPAWN, tool_use_id: 'plain' })
+  const agents = linesOf(written).filter(l => l.t === 'agent')
+  expect(agents.map(l => l.wf)).toEqual(['audit', 'audit', 'audit', 'audit', 'audit', 'audit', undefined])
+  const [inWorkflow, plain] = [agents[0], agents[6]]
+  expect(inWorkflow).toMatchObject({ agent: 'verifier', by: { model: 'frontmatter', effort: 'frontmatter' }, effort: 'high' })
+  expect({ model: inWorkflow?.model, effort: inWorkflow?.effort, by: inWorkflow?.by }).toEqual({ model: plain?.model, effort: plain?.effort, by: plain?.by })
+  const strip = await $.ui.mount({ plugin: PLUGIN, surface: 'desktop', component: 'AbovePrompt', props: BAND })
+  expect(await strip.find({ text: /ultracode: 6 workflow agents/ })).toBeDefined()
+  await strip.unmount()
+})
+
 // ── Verifier gaps: glob refusals, .claude / 8.3 names in the project clause, subcommand allowlist ───────────────
 
 test('Glob and Grep refuse patterns that can spell a climb; plain patterns stay allowed', () => {

@@ -1230,7 +1230,8 @@ export const register: Register = on => {
     const callEffort = callEfforts.get(e.tool_use_id) ?? (typeof spawnEffort === 'string' ? spawnEffort : undefined)
     callEfforts.delete(e.tool_use_id)
     // Only a Workflow's own agents count toward the ultracode warning, not a plain Agent call made after a Workflow ran
-    const isWorkflowAgent = e.subagentType === 'workflow-subagent'
+    // The engine sets `workflow` on every agent a script starts, roster types included (those keep their own type name)
+    const isWorkflowAgent = (e as { workflow?: unknown }).workflow !== undefined || e.subagentType === 'workflow-subagent'
     let who = whoSets({
       callModel: e.model,
       callEffort,
@@ -1297,7 +1298,7 @@ export const register: Register = on => {
     if (result.agentId) {
       const named = skillsNamed(e.prompt)
       agentMeta.set(result.agentId, { n: taskNo, type: e.subagentType, model: result.model, named, maxTurns: Number(front?.maxTurns) > 0 ? Number(front?.maxTurns) : null, steps: 0 })
-      await emit($, launchLine(await $.clock.now(), taskNo, { id: result.agentId, type: e.subagentType, model: result.model, effort: agent.effort, by: who, brief: e.prompt, skills: named, wf: e.subagentType === 'workflow-subagent' ? (currentWorkflow || 'workflow') : null }))
+      await emit($, launchLine(await $.clock.now(), taskNo, { id: result.agentId, type: e.subagentType, model: result.model, effort: agent.effort, by: who, brief: e.prompt, skills: named, wf: isWorkflowAgent ? (currentWorkflow || 'workflow') : null }))
     }
     return result
   }).catch(($, e, next) => next(e))

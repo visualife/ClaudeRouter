@@ -58,18 +58,40 @@ def frontmatter(path):
         re.search(r"^disable-model-invocation:\s*true", fm, re.M))
 
 
-def skill_index():
+def project_roots(cwd):
+    """Every folder from cwd up to HOME (excluded) that holds .claude, outermost first so the nearest wins."""
+    found = []
+    if cwd:
+        here = pathlib.Path(cwd)
+        for d in (here, *here.parents):
+            if d == HOME:
+                break
+            if (d / ".claude").is_dir():
+                found.append(d)
+    return found[::-1]
+
+
+def skill_index(projects=()):
     """(callable names, {name: reason} for known-but-not-callable). Cached on config mtimes."""
     watch = [CLAUDE / "settings.json", CLAUDE / "plugins" / "installed_plugins.json", CLAUDE / "skills"]
     watch += [pathlib.Path(p) for p in glob.glob(str(CLAUDE / "skills" / "*" / "SKILL.md"))]  # dir mtime misses frontmatter edits
     watch += [pathlib.Path(p) for p in glob.glob(str(CLAUDE / "plugins" / "synced" / "*"))]  # bucket mtime: synced plugins added/removed
-    key = hashlib.md5("|".join(f"{p}:{p.stat().st_mtime}" for p in watch if p.exists()).encode()).hexdigest()
-    cache = TMP / "jev_skill_index.json"
+    locals_ = [d / ".claude" for d in projects]
+    settings = [c / n for c in locals_ for n in ("settings.json", "settings.local.json")]
+    watch += settings
+    for local in locals_:
+        watch += [local / "skills"]
+        watch += [pathlib.Path(p) for p in glob.glob(str(local / "skills" / "*" / "SKILL.md"))]
+    key = hashlib.md5("|".join([str(d) for d in projects] + [f"{p}:{p.stat().st_mtime}" for p in watch if p.exists()]).encode()).hexdigest()
+    cache = TMP / (f"jev_skill_index_{hashlib.md5(str(projects[-1]).encode()).hexdigest()[:8]}.json" if projects else "jev_skill_index.json")
     if cache.exists():
         c = json.loads(cache.read_text(encoding="utf-8"))
         if c.get("key") == key:
             return c["ok"], c["off"]
     enabled = json.loads((CLAUDE / "settings.json").read_text(encoding="utf-8")).get("enabledPlugins", {})
+    for f in settings:  # project settings override user settings, local last
+        if f.exists():
+            enabled.update(json.loads(f.read_text(encoding="utf-8")).get("enabledPlugins", {}))
     ok, off = {}, {}
 
     def add(name, dmi, plugin_on=True, plugin=""):
@@ -80,7 +102,10 @@ def skill_index():
         else:
             ok[name] = True
 
-    for p in glob.glob(str(CLAUDE / "skills" / "*" / "SKILL.md")):
+    own = glob.glob(str(CLAUDE / "skills" / "*" / "SKILL.md"))
+    for local in locals_:
+        own += glob.glob(str(local / "skills" / "*" / "SKILL.md"))
+    for p in own:
         d = pathlib.Path(p).parent
         fname, dmi = frontmatter(p)
         add(d.name, dmi)
@@ -92,7 +117,8 @@ def skill_index():
 
     ip = json.loads((CLAUDE / "plugins" / "installed_plugins.json").read_text(encoding="utf-8")).get("plugins", {})
     roots = [(k, i["installPath"]) for k, insts in ip.items() for i in insts
-             if i.get("scope", "user") == "user" and i.get("installPath")]
+             if i.get("installPath") and (i.get("scope", "user") == "user" or (
+                 i.get("projectPath") and pathlib.Path(i["projectPath"]) in projects))]
     synced = CLAUDE / "plugins" / "synced"  # layout: synced/<bucket>/<plugin>.meta.json, one level below the old glob
     for meta in glob.glob(str(synced / "*.meta.json")) + glob.glob(str(synced / "*" / "*.meta.json")):
         root = meta[:-len(".meta.json")]
@@ -112,15 +138,18 @@ def skill_index():
     return ok, off
 
 
-def tables():
+def tables(projects=()):
     """{table: (description, [(row_id, trigger, [skill tokens])])}"""
     out = {}
-    for p in sorted(ROUTING.glob("*.md")):
+    files = [(p.stem, p) for p in sorted(ROUTING.glob("*.md"))]
+    for n, d in enumerate(projects):
+        files += [(f"project{n}-{p.stem}", p) for p in sorted((d / ".claude" / "routing").glob("*.md"))]
+    for stem, p in files:
         text = p.read_text(encoding="utf-8")
         m = re.search(r"^description:\s*(.+)$", text, re.M)
-        desc = m.group(1).strip().strip("\"'") if m else p.stem
+        desc = m.group(1).strip().strip("\"'") if m else stem
         if re.search(r"^disabled:\s*true", text, re.M):  # whole table switched off; logged by main()
-            DISABLED_TABLES.append(p.stem)
+            DISABLED_TABLES.append(stem)
             continue
         rows = []
         for i, line in enumerate(text.splitlines()):
@@ -131,12 +160,12 @@ def tables():
                 continue
             toks = [t for t in re.findall(r"`([^`]+)`", " ".join(cells[1:])) if SKILL_TOKEN.match(t)]
             if toks:
-                rid, trig = f"{p.stem}#{i + 1}", cells[0]
+                rid, trig = f"{stem}#{i + 1}", cells[0]
                 if "{priority}" in trig:
                     PRIORITY_ROWS.add(rid)
                     trig = trig.replace("{priority}", "").strip()
                 rows.append((rid, trig, toks))
-        out[p.stem] = (desc, rows)
+        out[stem] = (desc, rows)
     return out
 
 
@@ -207,9 +236,10 @@ def main():
     prompt = (data.get("prompt") or "").strip()
     if len(prompt) < MIN_PROMPT or prompt.startswith(SKIP_PREFIX):
         return
-    ok, off = skill_index()
+    projects = project_roots(data.get("cwd"))
+    ok, off = skill_index(projects)
     live, dropped = {}, []
-    for name, (desc, rows) in tables().items():
+    for name, (desc, rows) in tables(projects).items():
         lv, dr = resolve(rows, ok, off)
         dropped += dr
         if lv:

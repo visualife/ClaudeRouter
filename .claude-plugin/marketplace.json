@@ -6,7 +6,7 @@
       "name": "agent-ClaudeRouter",
       "source": "./",
       "description": "Routes each request to haiku/sonnet/opus, live band above the prompt, dashboard pane and /cr-* commands.",
-      "version": "0.6.3"
+      "version": "0.6.4"
     }
   ]
 }

@@ -24,7 +24,9 @@ Plan and decisions: `plans/opus-orchestrator.md` (its Part 1 still describes the
 **Open:**
 - Nothing has been executed. First live session is the test. Watch for: does `/cr-consult` start a turn at once or wait for the next message (the 10 min expiry may then be too short); does the command stub ("print the reply, no tool call") win over the instruction to launch the consultant; is an Opus consultant's first request held on Opus; does the engine accept the repeated turnId in the new Fable-out test.
 - Decided 2026-12-05 (owner): an Agent call with an explicit `model: opus|fable` keeps passing through for non-consultant agents (the spawn chain's `: e.model` branch), so a worker can be raised on purpose. Do not block it.
-- `~/.claude/orchestrator.md` and `~/.claude/agents/consultant.md` are not updated: the repo copies in `setup/` must be copied over on each PC for the rules and the agent to exist in sessions.
+- Committed 2026-12-05 as `132a764` on sonnet-defaults (0.6.3, 32 files), not pushed. This HANDOFF edit came after the commit.
+- Installed on this PC 2026-12-05: `claude plugin marketplace update router-mods`, then `claude plugin update agent-ClaudeRouter@router-mods -s user` and `-s project` (0.6.0 → 0.6.3; cache now holds 0.6.0, 0.6.2, 0.6.3). The marketplace source `C:\Users\studi\Documents\GitHub\ClaudeRouter` is a symlink to `O:\claude\GitHub\ClaudeRouter`. `~/.claude/orchestrator.md` replaced from `setup/` (backup `orchestrator.md.bak-2026-12-05`; the live file had nothing the repo copy lacked) and `~/.claude/agents/consultant.md` added. Sessions need a restart or `/reload-plugins`.
+- Other PC: not updated. Pull, run the same two plugin commands, copy `setup/orchestrator.md` and `setup/agents/consultant.md`.
 - Possible line-ending changes in `types/index.d.ts` and `tests/consult.test.ts`.
 - Lesson: the first coder stalled three times waiting on its own background command and was stopped; it had left a duplicated block in `hooks/register.ts`.
 - Not started: Part 2 of the plan (worker report block, escalation rule, main-thread share in `/cr-deck`, model-switch count).
